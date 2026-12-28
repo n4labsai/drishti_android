@@ -188,4 +188,46 @@ class DrishtiBinaryDecoderTest {
         assertEquals("rtf", rtfErr.kindLabel)
         assertTrue(rtfErr.errorMessage.contains("truncated"))
     }
+
+    @Test
+    fun selectsResponsiveWrapDefaultsByFormat() {
+        val mdDoc = DrishtiBinaryDecoder.decodeEnvelope(buildTestEnvelope(kind = "markdown", badge = "MD"))
+        val docxDoc = DrishtiBinaryDecoder.decodeEnvelope(buildTestEnvelope(kind = "docx", badge = "DOC"))
+        val txtDoc = DrishtiBinaryDecoder.decodeEnvelope(buildTestEnvelope(kind = "text", badge = "TXT", flags = 2))
+        val pyDoc = DrishtiBinaryDecoder.decodeEnvelope(buildTestEnvelope(kind = "text", badge = "PY", flags = 2))
+        val htmlDoc = DrishtiBinaryDecoder.decodeEnvelope(buildTestEnvelope(kind = "text", badge = "HTML", flags = 2 or 64))
+        val xlsxDoc = DrishtiBinaryDecoder.decodeEnvelope(buildTestEnvelope(kind = "xlsx", badge = "XLS", flags = 4))
+
+        assertTrue(DrishtiBinaryDecoder.defaultWrapFor(mdDoc))
+        assertTrue(DrishtiBinaryDecoder.defaultWrapFor(docxDoc))
+        assertTrue(DrishtiBinaryDecoder.defaultWrapFor(txtDoc))
+        assertTrue(DrishtiBinaryDecoder.defaultWrapFor(htmlDoc))
+        assertTrue(htmlDoc.isHtml)
+        assertFalse(DrishtiBinaryDecoder.defaultWrapFor(pyDoc))
+        assertFalse(DrishtiBinaryDecoder.defaultWrapFor(xlsxDoc))
+    }
+
+    @Test
+    fun injectsResponsiveViewportForHtmlWithoutViewportMeta() {
+        val bare = "<html><head><title>Hi</title></head><body>Hello</body></html>"
+        val injected = DrishtiBinaryDecoder.ensureResponsiveHtmlViewport(bare)
+        assertTrue(injected.contains("name=\"viewport\""))
+        assertTrue(injected.contains("<head>\n<meta name=\"viewport\""))
+
+        val existing = "<html><head><meta name=\"viewport\" content=\"width=device-width\"></head><body>Hi</body></html>"
+        assertEquals(existing, DrishtiBinaryDecoder.ensureResponsiveHtmlViewport(existing))
+    }
+
+    @Test
+    fun extractsAlignedLineNumberPrefixFromCodeLines() {
+        val line = StyledLine(listOf(StyledSpan(0xD4D4D4, "    12  "), StyledSpan(0x569CD6, "pub fn main()")))
+        val (num, content) = DrishtiBinaryDecoder.extractLineNumberPrefix(line)
+        assertEquals("12", num)
+        assertEquals("pub fn main()", content.plainText)
+
+        val prose = StyledLine(listOf(StyledSpan(0xD4D4D4, "Regular paragraph line")))
+        val (noNum, unchanged) = DrishtiBinaryDecoder.extractLineNumberPrefix(prose)
+        assertEquals(null, noNum)
+        assertEquals("Regular paragraph line", unchanged.plainText)
+    }
 }

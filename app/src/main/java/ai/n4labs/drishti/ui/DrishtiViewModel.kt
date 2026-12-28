@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import ai.n4labs.drishti.engine.DecodedImage
 import ai.n4labs.drishti.engine.DocumentView
+import ai.n4labs.drishti.engine.DrishtiBinaryDecoder
 import ai.n4labs.drishti.engine.DrishtiNative
 import ai.n4labs.drishti.engine.DrishtiRepository
 import ai.n4labs.drishti.engine.FileSource
@@ -20,16 +21,22 @@ import kotlinx.coroutines.launch
 
 enum class DrawerTab { FOLDER, SAMPLES, RECENTS }
 
+enum class HtmlViewMode { PAGE, SOURCE, SPLIT }
+
 data class DrishtiUiState(
     val engineVersion: String = "0.1.0-android",
     val isLoading: Boolean = false,
     val activeSource: FileSource? = null,
     val activeDocument: DocumentView? = null,
     val activeImage: DecodedImage? = null,
+    val activeHtmlContent: String? = null,
+    val htmlViewMode: HtmlViewMode = HtmlViewMode.PAGE,
     val activeZipEntry: String? = null,
+    val canNavigateBackDoc: Boolean = false,
     val showAll: Boolean = false,
     val showNotes: Boolean = false,
-    val wrapLines: Boolean = false,
+    val wrapOverride: Boolean? = null,
+    val viewportCols: Int = 46,
     val xmlDepth: Int = 0,
     val searchOpen: Boolean = false,
     val searchQuery: String = "",
@@ -41,7 +48,10 @@ data class DrishtiUiState(
     val safEntries: List<SidebarEntry> = emptyList(),
     val safCanGoUp: Boolean = false,
     val statusBanner: String? = null
-)
+) {
+    val effectiveWrapLines: Boolean
+        get() = wrapOverride ?: activeDocument?.let { DrishtiBinaryDecoder.defaultWrapFor(it) } ?: true
+}
 
 class DrishtiViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = DrishtiRepository(application.applicationContext)
@@ -49,9 +59,10 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
     private val _uiState = MutableStateFlow(DrishtiUiState())
     val uiState: StateFlow<DrishtiUiState> = _uiState.asStateFlow()
 
-    // Cached bytes of the currently open file for instant (<1 ms) sheet/page/slide/zip switches.
+    // Cached bytes of the currently open file for instant (<1 ms) sheet/page/slide/zip/width re-renders.
     private var cachedSource: FileSource? = null
     private var cachedBytes: ByteArray? = null
+    private val docHistory = ArrayDeque<FileSource>()
     private val safStack = ArrayDeque<Pair<String, Uri>>()
     private var loadJob: Job? = null
 
@@ -69,10 +80,10 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
                     rssBytes = rss
                 )
             }
-            // Open sample.xlsx by default if no external intent has already loaded a file.
+            // Open sample_guide.md or sample.xlsx by default if no external intent has already loaded a file.
             if (_uiState.value.activeSource == null) {
                 val initial = samples.firstOrNull { it.name == "sample.xlsx" } ?: samples.firstOrNull()
-                initial?.source?.let { openSource(it) }
+                initial?.source?.let { openSource(it, recordHistory = false) }
             }
         }
     }
@@ -81,9 +92,27 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(drawerTab = tab) }
     }
 
+    fun updateViewportCols(cols: Int) {
+        val clamped = cols.coerceIn(32, 140)
+        val prev = _uiState.value.viewportCols
+        if (kotlin.math.abs(clamped - prev) < 3) return
+        _uiState.update { it.copy(viewportCols = clamped) }
+        // Re-wrap Markdown natively inside Blood when device width/orientation changes.
+        if (_uiState.value.activeDocument?.kindLabel == "markdown") {
+            rerenderCached(
+                partIndex = _uiState.value.activeDocument?.activePart ?: 0,
+                width = clamped
+            )
+        }
+    }
+
+    fun setHtmlViewMode(mode: HtmlViewMode) {
+        _uiState.update { it.copy(htmlViewMode = mode) }
+    }
+
     fun openUri(uri: Uri) {
         val source = repo.resolveUriSource(uri)
-        openSource(source)
+        openSource(source, recordHistory = true)
     }
 
     fun openSafFolder(treeUri: Uri) {
@@ -102,9 +131,10 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
                             safCanGoUp = false
                         )
                     }
-                    // Auto-open the first file in the selected folder if nothing is open yet.
                     if (_uiState.value.activeSource == null) {
-                        entries.firstOrNull { !it.isDirectory }?.source?.let { openSource(it) }
+                        entries.firstOrNull { !it.isDirectory }?.source?.let {
+                            openSource(it, recordHistory = false)
+                        }
                     }
                 }
                 .onFailure { err ->
@@ -159,22 +189,33 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun openSource(source: FileSource) {
+    fun openSource(source: FileSource, recordHistory: Boolean = true) {
+        val current = _uiState.value.activeSource
+        if (recordHistory && current != null && current != source) {
+            if (docHistory.size >= 30) {
+                docHistory.removeFirst()
+            }
+            docHistory.addLast(current)
+        }
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
+            val cols = _uiState.value.viewportCols
             _uiState.update {
                 it.copy(
                     isLoading = true,
                     activeSource = source,
                     activeZipEntry = null,
+                    canNavigateBackDoc = docHistory.isNotEmpty(),
                     showAll = false,
+                    wrapOverride = null,
+                    htmlViewMode = HtmlViewMode.PAGE,
                     xmlDepth = 0,
                     statusBanner = null
                 )
             }
             val flags = currentFlags(showAll = false, showNotes = _uiState.value.showNotes, xmlDepth = 0)
             runCatching {
-                repo.loadSource(source = source, partIndex = 0, maxLines = 2000, width = 80, flags = flags)
+                repo.loadSource(source = source, partIndex = 0, maxLines = 2000, width = cols, flags = flags)
             }.onSuccess { loaded ->
                 cachedSource = loaded.source
                 cachedBytes = loaded.rawBytes
@@ -189,6 +230,8 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
                         activeSource = loaded.source,
                         activeDocument = loaded.view,
                         activeImage = loaded.image,
+                        activeHtmlContent = loaded.htmlContent,
+                        canNavigateBackDoc = docHistory.isNotEmpty(),
                         rssBytes = loaded.rssBytes,
                         recents = updatedRecents
                     )
@@ -197,6 +240,7 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
                 _uiState.update {
                     it.copy(
                         isLoading = false,
+                        canNavigateBackDoc = docHistory.isNotEmpty(),
                         statusBanner = "Failed to open ${source.displayName}: ${err.message}"
                     )
                 }
@@ -204,17 +248,31 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun navigateBackDocument(): Boolean {
+        if (docHistory.isEmpty()) return false
+        val previous = docHistory.removeLast()
+        openSource(previous, recordHistory = false)
+        return true
+    }
+
     fun selectPart(partIndex: Int) {
         rerenderCached(partIndex = partIndex)
     }
 
     fun openZipEntry(entryPath: String) {
-        _uiState.update { it.copy(activeZipEntry = entryPath, showAll = false) }
+        _uiState.update {
+            it.copy(
+                activeZipEntry = entryPath,
+                showAll = false,
+                wrapOverride = null,
+                htmlViewMode = HtmlViewMode.PAGE
+            )
+        }
         rerenderCached(partIndex = 0, entryPath = entryPath, showAll = false)
     }
 
     fun exitZipEntry() {
-        _uiState.update { it.copy(activeZipEntry = null, showAll = false) }
+        _uiState.update { it.copy(activeZipEntry = null, showAll = false, wrapOverride = null) }
         rerenderCached(partIndex = 0, entryPath = "", showAll = false)
     }
 
@@ -231,7 +289,8 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun toggleWrapLines() {
-        _uiState.update { it.copy(wrapLines = !it.wrapLines) }
+        val currentEffective = _uiState.value.effectiveWrapLines
+        _uiState.update { it.copy(wrapOverride = !currentEffective) }
     }
 
     fun cycleXmlDepth() {
@@ -264,7 +323,8 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         entryPath: String = _uiState.value.activeZipEntry.orEmpty(),
         showAll: Boolean = _uiState.value.showAll,
         showNotes: Boolean = _uiState.value.showNotes,
-        xmlDepth: Int = _uiState.value.xmlDepth
+        xmlDepth: Int = _uiState.value.xmlDepth,
+        width: Int = _uiState.value.viewportCols
     ) {
         val src = cachedSource ?: return
         val bytes = cachedBytes ?: return
@@ -278,7 +338,7 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
                     rawBytes = bytes,
                     partIndex = partIndex,
                     maxLines = if (showAll) 0 else 2000,
-                    width = 80,
+                    width = width,
                     flags = flags,
                     entryPath = entryPath
                 )
@@ -288,6 +348,7 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
                         isLoading = false,
                         activeDocument = loaded.view,
                         activeImage = loaded.image,
+                        activeHtmlContent = loaded.htmlContent,
                         rssBytes = loaded.rssBytes
                     )
                 }

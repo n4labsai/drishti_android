@@ -16,6 +16,7 @@ data class LoadedDocument(
     val rawBytes: ByteArray,
     val view: DocumentView,
     val image: DecodedImage?,
+    val htmlContent: String? = null,
     val rssBytes: Long
 )
 
@@ -202,8 +203,20 @@ class DrishtiRepository(private val context: Context) {
             }
         }
 
+        var htmlContent: String? = null
+        if (view.ok && view.isHtml) {
+            val htmlBytes = if (entryPath.isEmpty()) {
+                rawBytes
+            } else {
+                DrishtiNative.extractZipEntry(source.displayName, rawBytes, entryPath)
+            }
+            if (htmlBytes != null) {
+                htmlContent = String(htmlBytes, Charsets.UTF_8)
+            }
+        }
+
         val rss = DrishtiNative.processRssBytes()
-        LoadedDocument(source, rawBytes, view, decodedImage, rss)
+        LoadedDocument(source, rawBytes, view, decodedImage, htmlContent, rss)
     }
 
     fun loadRecents(): List<RecentItem> {

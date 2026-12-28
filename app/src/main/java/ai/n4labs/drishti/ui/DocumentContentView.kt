@@ -36,10 +36,12 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ai.n4labs.drishti.engine.DocumentView
+import ai.n4labs.drishti.engine.DrishtiBinaryDecoder
 import ai.n4labs.drishti.engine.StyledLine
 import ai.n4labs.drishti.engine.ZipEntryItem
 import ai.n4labs.drishti.ui.theme.DrishtiColors
@@ -92,66 +94,151 @@ fun DocumentContentView(
 
     val query = searchQuery.trim()
     val horizontalScroll = rememberScrollState()
+    val isProseDoc = remember(doc.kindLabel) {
+        doc.kindLabel in setOf("markdown", "docx", "odt", "rtf", "epub", "pdf", "pptx", "odp")
+    }
+    val gutterWidth = remember(doc.lines.size) {
+        when {
+            doc.lines.size >= 10_000 -> 48.dp
+            doc.lines.size >= 1_000 -> 40.dp
+            else -> 32.dp
+        }
+    }
 
     SelectionContainer {
         LazyColumn(
             modifier = modifier
                 .fillMaxSize()
                 .background(DrishtiColors.Bg),
-            contentPadding = PaddingValues(vertical = 8.dp)
+            contentPadding = PaddingValues(vertical = 10.dp)
         ) {
             itemsIndexed(
                 items = doc.lines,
                 key = { index, _ -> index }
             ) { index, line ->
                 val plain = line.plainText
-                val isTableRule = doc.isTable && isTableRuleLine(plain)
-                val isTableHeader = doc.isTable &&
+                val isTableRule = (doc.isTable || isProseDoc) && isTableRuleLine(plain)
+                val isTableHeader = (doc.isTable || isProseDoc) &&
                     index + 1 < doc.lines.size &&
                     isTableRuleLine(doc.lines[index + 1].plainText)
+                val isBoxTableLine = isProseDoc && isBoxDrawingLine(plain)
                 val isHeading = isHeadingLine(doc.kindLabel, plain)
+                val isSectionDivider = isProseDoc && isSectionBanner(plain)
+                val isMetaLine = isProseDoc && index < 8 && isMetadataLine(plain)
 
                 if (isTableRule) {
                     HorizontalDivider(
                         color = DrishtiColors.Border,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
                     )
-                } else {
-                    val rowBg = when {
-                        isTableHeader -> DrishtiColors.Hover
-                        else -> Color.Transparent
+                } else if (doc.isCode) {
+                    // Clean aligned line-number gutter so wrapped lines align with text column 0.
+                    val (lineNo, contentLine) = remember(line) {
+                        DrishtiBinaryDecoder.extractLineNumberPrefix(line)
                     }
-                    val annotated = remember(line, query, isHeading) {
-                        buildStyledLineText(line, query, isHeading)
+                    val annotated = remember(contentLine, query) {
+                        buildStyledLineText(contentLine, query, isHeading = false, defaultColor = DrishtiColors.Text)
                     }
-                    val lineModifier = Modifier
+                    val rowMod = Modifier
                         .fillMaxWidth()
-                        .background(rowBg)
-                        .let { m ->
-                            if (wrapLines) m else m.horizontalScroll(horizontalScroll)
-                        }
-                        .padding(horizontal = 12.dp, vertical = 1.5.dp)
+                        .let { m -> if (wrapLines) m else m.horizontalScroll(horizontalScroll) }
+                        .padding(horizontal = 8.dp, vertical = 1.5.dp)
 
                     Row(
-                        modifier = lineModifier,
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = rowMod,
+                        verticalAlignment = Alignment.Top
                     ) {
-                        if (isHeading) {
-                            Box(
+                        if (lineNo != null) {
+                            Text(
+                                text = lineNo,
+                                color = DrishtiColors.Muted.copy(alpha = 0.72f),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.5.sp,
+                                lineHeight = 18.sp,
+                                textAlign = TextAlign.End,
                                 modifier = Modifier
-                                    .width(3.dp)
-                                    .height(18.dp)
-                                    .background(DrishtiColors.Accent)
+                                    .width(gutterWidth)
+                                    .background(DrishtiColors.Gutter, RoundedCornerShape(3.dp))
+                                    .padding(end = 6.dp)
                             )
                             Spacer(Modifier.width(8.dp))
                         }
                         Text(
                             text = annotated,
                             fontFamily = FontFamily.Monospace,
-                            fontSize = if (isHeading) 14.sp else 12.5.sp,
-                            lineHeight = if (isHeading) 20.sp else 18.sp,
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp,
                             softWrap = wrapLines,
-                            maxLines = if (wrapLines) Int.MAX_VALUE else 1
+                            maxLines = if (wrapLines) Int.MAX_VALUE else 1,
+                            modifier = if (wrapLines) Modifier.weight(1f) else Modifier
+                        )
+                    }
+                } else {
+                    // Prose documents (MD, DOCX, ODT, RTF, EPUB, PDF, PPTX, ODP) & structured data/tables.
+                    val shouldWrapThisLine = wrapLines && !isBoxTableLine && !isTableHeader
+                    val useMonospace = !isProseDoc || isBoxTableLine || isTableHeader || isMetaLine ||
+                        isIndentedCodeLine(plain) || isSectionDivider
+                    val rowBg = when {
+                        isTableHeader -> DrishtiColors.Hover
+                        isSectionDivider -> DrishtiColors.Surface
+                        else -> Color.Transparent
+                    }
+                    val annotated = remember(line, query, isHeading, isMetaLine) {
+                        buildStyledLineText(
+                            line = line,
+                            searchQuery = query,
+                            isHeading = isHeading,
+                            defaultColor = if (isMetaLine) DrishtiColors.Muted else DrishtiColors.Text
+                        )
+                    }
+
+                    val rowMod = Modifier
+                        .fillMaxWidth()
+                        .background(rowBg)
+                        .let { m ->
+                            if (shouldWrapThisLine) m
+                            else m.horizontalScroll(if (isBoxTableLine) rememberScrollState() else horizontalScroll)
+                        }
+                        .padding(
+                            horizontal = if (isProseDoc) 16.dp else 12.dp,
+                            vertical = when {
+                                isHeading -> 5.dp
+                                isSectionDivider -> 4.dp
+                                isProseDoc -> 2.dp
+                                else -> 1.5.dp
+                            }
+                        )
+
+                    Row(
+                        modifier = rowMod,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (isHeading) {
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .height(20.dp)
+                                    .background(DrishtiColors.Accent)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(
+                            text = annotated,
+                            fontFamily = if (useMonospace) FontFamily.Monospace else FontFamily.SansSerif,
+                            fontSize = when {
+                                isHeading -> 16.sp
+                                isMetaLine || isSectionDivider -> 12.sp
+                                useMonospace -> 12.5.sp
+                                else -> 14.5.sp
+                            },
+                            lineHeight = when {
+                                isHeading -> 22.sp
+                                useMonospace -> 18.sp
+                                else -> 21.5.sp
+                            },
+                            softWrap = shouldWrapThisLine,
+                            maxLines = if (shouldWrapThisLine) Int.MAX_VALUE else 1,
+                            modifier = if (shouldWrapThisLine) Modifier.weight(1f) else Modifier
                         )
                     }
                 }
@@ -291,12 +378,18 @@ private fun ErrorDocumentCard(
 private fun buildStyledLineText(
     line: StyledLine,
     searchQuery: String,
-    isHeading: Boolean
+    isHeading: Boolean,
+    defaultColor: Color
 ): AnnotatedString = buildAnnotatedString {
     for (sp in line.spans) {
         val start = length
         append(sp.text)
-        val color = if (isHeading) DrishtiColors.Text else Color(0xFF000000.toInt() or (sp.rgb and 0x00FFFFFF))
+        val rawRgb = sp.rgb and 0x00FFFFFF
+        val color = when {
+            isHeading -> DrishtiColors.Text
+            rawRgb == 0xD4D4D4 -> defaultColor
+            else -> Color(0xFF000000.toInt() or rawRgb)
+        }
         addStyle(
             style = SpanStyle(
                 color = color,
@@ -334,8 +427,33 @@ private fun isTableRuleLine(text: String): Boolean {
     return dashes >= 3
 }
 
+private fun isBoxDrawingLine(text: String): Boolean {
+    return text.contains('│') || text.contains('┼') || text.contains("───")
+}
+
 private fun isHeadingLine(kind: String, text: String): Boolean {
     val t = text.trim()
     if (t.startsWith("#")) return true
     return (kind == "markdown" || kind == "docx" || kind == "pdf" || kind == "odt") && t.startsWith("==")
+}
+
+private fun isSectionBanner(text: String): Boolean {
+    val t = text.trim()
+    return t.startsWith("--- ") && t.endsWith(" ---")
+}
+
+private fun isMetadataLine(text: String): Boolean {
+    val t = text.trimStart()
+    return t.startsWith("title: ") ||
+        t.startsWith("author: ") ||
+        t.startsWith("creator: ") ||
+        t.startsWith("version: ") ||
+        t.startsWith("pages: ") ||
+        t.startsWith("words: ") ||
+        t.startsWith("language: ") ||
+        t.startsWith("publisher: ")
+}
+
+private fun isIndentedCodeLine(text: String): Boolean {
+    return text.startsWith("  ") && !text.trimStart().startsWith("•") && !text.trimStart().startsWith("-")
 }

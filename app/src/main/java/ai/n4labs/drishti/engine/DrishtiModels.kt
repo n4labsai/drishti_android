@@ -48,6 +48,7 @@ data class DocumentView(
     val isZip: Boolean,
     val isTruncated: Boolean,
     val hasNotesCapable: Boolean,
+    val isHtml: Boolean = false,
     val renderMicros: Long,
     val activePart: Int,
     val imageWidth: Int,

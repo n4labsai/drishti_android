@@ -10,6 +10,7 @@ const DOC_FLAG_TABLE: u8 = 4
 const DOC_FLAG_ZIP: u8 = 8
 const DOC_FLAG_TRUNCATED: u8 = 16
 const DOC_FLAG_HAS_NOTES: u8 = 32
+const DOC_FLAG_HTML: u8 = 64
 
 pub struct AndroidZipEntry {
     pub path: str
@@ -150,14 +151,55 @@ pub fn drishti_decode_image(
     needed.to_i64()
 }
 
+/// Exported: extract raw bytes of a member inside a zip archive (e.g. for HTML WebView).
+/// Returns required byte length, or -1 if missing/invalid.
+@export("drishti_extract_zip_entry")
+pub fn drishti_extract_zip_entry(
+    name: [u8],
+    data: [u8],
+    entry_path: [u8],
+    mut out: [u8]
+) -> i64 {
+    let member = try {
+        extract_zip_entry(lossy(name), data, lossy(entry_path))?
+    } catch {
+        Error.Io { .. } | Error.Malformed { .. } | Error.Missing { .. } | Error.Limit { .. } => return -1
+    }
+    write_slice_result(member.view_of(), mut out)
+}
+
 pub fn android_detect_bytes(name: str, prefix: [u8]) -> std.bytes.Bytes {
     let kind = detect(name, prefix, false)
-    let badge = android_badge_for_path(name, kind)
+    let badge = android_badge_for_payload(name, kind, prefix)
     let out = std.bytes.Bytes.new()
     out.push_str(kind.label())
     out.push_byte('\n')
     out.push_str(badge)
     out
+}
+
+pub fn android_badge_for_payload(path: str, kind: Kind, prefix: [u8]) -> str {
+    let base = android_badge_for_path(path, kind)
+    if base == "TXT" && looks_html_prefix(prefix) {
+        return "HTML"
+    }
+    base
+}
+
+priv fn looks_html_prefix(prefix: [u8]) -> bool {
+    let i: u64 = 0
+    if prefix.len() >= 3 && prefix[0] == 0xef && prefix[1] == 0xbb && prefix[2] == 0xbf {
+        i = 3
+    }
+    while i < prefix.len() && (prefix[i] == ' ' || prefix[i] == '\t' || prefix[i] == '\n' || prefix[i] == '\r') {
+        i += 1
+    }
+    if i >= prefix.len() || prefix[i] != '<' {
+        return false
+    }
+    let end = std.num.min(prefix.len(), i + 16)
+    let head = std.text.ascii_lower_str(lossy(prefix[i..end]))
+    head.starts_with("<!doctype html") || head.starts_with("<html")
 }
 
 pub fn android_badge_for_path(path: str, kind: Kind) -> str {
@@ -253,7 +295,7 @@ pub fn android_inspect_document(
 
     let payload: [u8] = if use_extracted { extracted.view_of() } else { data }
     let kind = detect(target_name, payload, false)
-    let badge = android_badge_for_path(target_name, kind)
+    let badge = android_badge_for_payload(target_name, kind, payload)
 
     let doc_flags: u8 = 0
     if kind.is_image() {
@@ -270,6 +312,9 @@ pub fn android_inspect_document(
     }
     if kind is .Pptx || kind is .Odp {
         doc_flags = doc_flags | DOC_FLAG_HAS_NOTES
+    }
+    if badge == "HTML" {
+        doc_flags = doc_flags | DOC_FLAG_HTML
     }
 
     // Images: inspect header fast without decoding full pixels in inspect call.

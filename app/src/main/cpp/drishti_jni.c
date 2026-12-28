@@ -292,6 +292,86 @@ Java_ai_n4labs_drishti_engine_DrishtiNative_nativeDecodeImage(
     return result;
 }
 
+JNIEXPORT jbyteArray JNICALL
+Java_ai_n4labs_drishti_engine_DrishtiNative_nativeExtractZipEntry(
+    JNIEnv *env,
+    jobject thiz,
+    jstring jname,
+    jbyteArray jdata,
+    jstring jentry_path
+) {
+    (void)thiz;
+    if (!jname || !jdata || !jentry_path) {
+        return NULL;
+    }
+
+    const char *name = (*env)->GetStringUTFChars(env, jname, NULL);
+    size_t name_len = name ? strlen(name) : 0;
+    const char *entry = (*env)->GetStringUTFChars(env, jentry_path, NULL);
+    size_t entry_len = entry ? strlen(entry) : 0;
+
+    jsize data_len = (*env)->GetArrayLength(env, jdata);
+    jbyte *data_bytes = data_len > 0 ? (*env)->GetByteArrayElements(env, jdata, NULL) : NULL;
+
+    size_t cap = INITIAL_DOC_BUF;
+    uint8_t *out = (uint8_t *)malloc(cap);
+    if (!out) {
+        if (data_bytes) (*env)->ReleaseByteArrayElements(env, jdata, data_bytes, JNI_ABORT);
+        if (entry) (*env)->ReleaseStringUTFChars(env, jentry_path, entry);
+        if (name) (*env)->ReleaseStringUTFChars(env, jname, name);
+        return NULL;
+    }
+
+    blood_thread_enter();
+    int64_t needed = drishti_extract_zip_entry(
+        (const uint8_t *)name,
+        name_len,
+        (const uint8_t *)data_bytes,
+        (size_t)(data_len > 0 ? data_len : 0),
+        (const uint8_t *)entry,
+        entry_len,
+        out,
+        cap
+    );
+    int trapped = check_blood_trap("drishti_extract_zip_entry");
+
+    if (!trapped && needed > (int64_t)cap && (size_t)needed <= MAX_DOC_BUF) {
+        uint8_t *bigger = (uint8_t *)realloc(out, (size_t)needed);
+        if (bigger) {
+            out = bigger;
+            cap = (size_t)needed;
+            needed = drishti_extract_zip_entry(
+                (const uint8_t *)name,
+                name_len,
+                (const uint8_t *)data_bytes,
+                (size_t)(data_len > 0 ? data_len : 0),
+                (const uint8_t *)entry,
+                entry_len,
+                out,
+                cap
+            );
+            trapped = check_blood_trap("drishti_extract_zip_entry_retry");
+        } else {
+            needed = -1;
+        }
+    }
+    blood_thread_leave();
+
+    if (data_bytes) (*env)->ReleaseByteArrayElements(env, jdata, data_bytes, JNI_ABORT);
+    if (entry) (*env)->ReleaseStringUTFChars(env, jentry_path, entry);
+    if (name) (*env)->ReleaseStringUTFChars(env, jname, name);
+
+    jbyteArray result = NULL;
+    if (!trapped && needed >= 0 && (size_t)needed <= cap) {
+        result = (*env)->NewByteArray(env, (jsize)needed);
+        if (result && needed > 0) {
+            (*env)->SetByteArrayRegion(env, result, 0, (jsize)needed, (const jbyte *)out);
+        }
+    }
+    free(out);
+    return result;
+}
+
 JNIEXPORT jlong JNICALL
 Java_ai_n4labs_drishti_engine_DrishtiNative_nativeProcessRssBytes(JNIEnv *env, jobject thiz) {
     (void)env;

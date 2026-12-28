@@ -25,6 +25,7 @@ extern "C" {
 extern int64_t drishti_core_version(uint8_t *out_ptr, size_t out_len);
 extern int64_t drishti_decode_image(const uint8_t *name_ptr, size_t name_len, const uint8_t *data_ptr, size_t data_len, const uint8_t *entry_path_ptr, size_t entry_path_len, uint32_t max_dim, uint32_t *out_meta_ptr, size_t out_meta_len, uint8_t *out_rgba_ptr, size_t out_rgba_len);
 extern int64_t drishti_detect_bytes(const uint8_t *name_ptr, size_t name_len, const uint8_t *prefix_ptr, size_t prefix_len, uint8_t *out_ptr, size_t out_len);
+extern int64_t drishti_extract_zip_entry(const uint8_t *name_ptr, size_t name_len, const uint8_t *data_ptr, size_t data_len, const uint8_t *entry_path_ptr, size_t entry_path_len, uint8_t *out_ptr, size_t out_len);
 extern int64_t drishti_inspect_document(const uint8_t *name_ptr, size_t name_len, const uint8_t *data_ptr, size_t data_len, uint32_t part_idx, uint32_t max_lines, uint32_t width, uint32_t flags, const uint8_t *entry_path_ptr, size_t entry_path_len, uint8_t *out_ptr, size_t out_len);
 
 /* Embedding runtime: a foreign thread registers its exit hook (its arena is adopted

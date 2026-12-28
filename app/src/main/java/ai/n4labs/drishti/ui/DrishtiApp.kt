@@ -1,11 +1,13 @@
 package ai.n4labs.drishti.ui
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -28,8 +30,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.ui.res.painterResource
-import ai.n4labs.drishti.R
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DrawerValue
@@ -44,6 +44,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,12 +56,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ai.n4labs.drishti.R
 import ai.n4labs.drishti.engine.formatBytes
 import ai.n4labs.drishti.engine.formatMicros
 import ai.n4labs.drishti.ui.theme.DrishtiColors
@@ -76,6 +79,25 @@ fun DrishtiApp(
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     var menuExpanded by remember { mutableStateOf(false) }
+
+    // Intercept Android system Back button so viewing an artifact navigates back smoothly
+    // instead of abruptly exiting the app:
+    //   Search -> ZIP entry -> Previous document -> SAF parent folder -> Open file drawer -> Exit
+    val interceptBack = state.searchOpen ||
+        state.activeZipEntry != null ||
+        state.canNavigateBackDoc ||
+        (drawerState.isOpen && state.safCanGoUp) ||
+        (!drawerState.isOpen && state.activeDocument != null)
+
+    BackHandler(enabled = interceptBack) {
+        when {
+            state.searchOpen -> viewModel.toggleSearch()
+            state.activeZipEntry != null -> viewModel.exitZipEntry()
+            state.canNavigateBackDoc -> viewModel.navigateBackDocument()
+            drawerState.isOpen && state.safCanGoUp -> viewModel.navigateSafUp()
+            !drawerState.isOpen && state.activeDocument != null -> scope.launch { drawerState.open() }
+        }
+    }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -129,6 +151,20 @@ fun DrishtiApp(
                             )
                         }
 
+                        if (state.canNavigateBackDoc && state.activeZipEntry == null) {
+                            IconButton(
+                                onClick = { viewModel.navigateBackDocument() },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Previous document",
+                                    tint = DrishtiColors.Muted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
                         val title = state.activeZipEntry?.substringAfterLast('/')
                             ?: state.activeSource?.displayName
                             ?: "Drishti"
@@ -180,7 +216,7 @@ fun DrishtiApp(
                                 DropdownMenuItem(
                                     text = {
                                         Text(
-                                            if (state.wrapLines) "Disable Line Wrap" else "Enable Line Wrap",
+                                            if (state.effectiveWrapLines) "Disable Line Wrap" else "Enable Line Wrap",
                                             color = DrishtiColors.Text
                                         )
                                     },
@@ -323,6 +359,34 @@ fun DrishtiApp(
                         }
                     }
 
+                    // HTML Mode Pill Strip (Page | Source | Split)
+                    if (state.activeDocument?.isHtml == true && state.activeDocument?.ok == true) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(DrishtiColors.Side)
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            HtmlModePill(
+                                label = "Page",
+                                selected = state.htmlViewMode == HtmlViewMode.PAGE,
+                                onClick = { viewModel.setHtmlViewMode(HtmlViewMode.PAGE) }
+                            )
+                            HtmlModePill(
+                                label = "Source",
+                                selected = state.htmlViewMode == HtmlViewMode.SOURCE,
+                                onClick = { viewModel.setHtmlViewMode(HtmlViewMode.SOURCE) }
+                            )
+                            HtmlModePill(
+                                label = "Split",
+                                selected = state.htmlViewMode == HtmlViewMode.SPLIT,
+                                onClick = { viewModel.setHtmlViewMode(HtmlViewMode.SPLIT) }
+                            )
+                        }
+                    }
+
                     // Multi-part Pill Strip (Sheets, Pages, Slides, Chapters)
                     val parts = state.activeDocument?.parts.orEmpty()
                     if (parts.size > 1) {
@@ -373,68 +437,160 @@ fun DrishtiApp(
                 TelemetryHudBar(state = state)
             }
         ) { innerPadding ->
-            Column(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                state.statusBanner?.let { banner ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(DrishtiColors.ErrorBg)
-                            .border(1.dp, DrishtiColors.ErrorBorder)
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = banner,
-                            color = DrishtiColors.Text,
-                            fontSize = 12.sp,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Dismiss",
-                            tint = DrishtiColors.Muted,
-                            modifier = Modifier
-                                .size(18.dp)
-                                .clickable(onClick = viewModel::dismissBanner)
-                        )
-                    }
+                // Compute accurate monospace column count for the current screen width/orientation.
+                val computedCols = remember(maxWidth) {
+                    (((maxWidth.value - 32f) / 7.8f).toInt()).coerceIn(32, 140)
+                }
+                LaunchedEffect(computedCols) {
+                    viewModel.updateViewportCols(computedCols)
                 }
 
-                val doc = state.activeDocument
-                val img = state.activeImage
-                when {
-                    doc != null && doc.isImage && doc.ok && img != null -> {
-                        ImageViewerPane(
-                            decoded = img,
-                            modifier = Modifier.weight(1f)
-                        )
+                Column(modifier = Modifier.fillMaxSize()) {
+                    state.statusBanner?.let { banner ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(DrishtiColors.ErrorBg)
+                                .border(1.dp, DrishtiColors.ErrorBorder)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = banner,
+                                color = DrishtiColors.Text,
+                                fontSize = 12.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Dismiss",
+                                tint = DrishtiColors.Muted,
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clickable(onClick = viewModel::dismissBanner)
+                            )
+                        }
                     }
-                    doc != null -> {
-                        DocumentContentView(
-                            doc = doc,
-                            wrapLines = state.wrapLines,
-                            searchQuery = state.searchQuery,
-                            showAll = state.showAll,
-                            onOpenZipEntry = viewModel::openZipEntry,
-                            onLoadAll = viewModel::toggleShowAll,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    else -> {
-                        EmptyLandingPane(
-                            onPickFile = onPickFile,
-                            onPickFolder = onPickFolder,
-                            onOpenDrawer = { scope.launch { drawerState.open() } },
-                            modifier = Modifier.weight(1f)
-                        )
+
+                    val doc = state.activeDocument
+                    val img = state.activeImage
+                    val html = state.activeHtmlContent
+                    when {
+                        doc != null && doc.isImage && doc.ok && img != null -> {
+                            ImageViewerPane(
+                                decoded = img,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        doc != null && doc.isHtml && doc.ok && html != null -> {
+                            when (state.htmlViewMode) {
+                                HtmlViewMode.PAGE -> {
+                                    HtmlViewerPane(
+                                        rawHtml = html,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                HtmlViewMode.SOURCE -> {
+                                    DocumentContentView(
+                                        doc = doc,
+                                        wrapLines = state.effectiveWrapLines,
+                                        searchQuery = state.searchQuery,
+                                        showAll = state.showAll,
+                                        onOpenZipEntry = viewModel::openZipEntry,
+                                        onLoadAll = viewModel::toggleShowAll,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                HtmlViewMode.SPLIT -> {
+                                    HtmlViewerPane(
+                                        rawHtml = html,
+                                        modifier = Modifier.weight(0.48f)
+                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(DrishtiColors.Side)
+                                            .border(0.5.dp, DrishtiColors.Border)
+                                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(RoundedCornerShape(3.dp))
+                                                .background(DrishtiColors.Accent)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = "HTML SOURCE (Blood Highlighter)",
+                                            color = DrishtiColors.Muted,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontFamily = FontFamily.Monospace
+                                        )
+                                    }
+                                    DocumentContentView(
+                                        doc = doc,
+                                        wrapLines = state.effectiveWrapLines,
+                                        searchQuery = state.searchQuery,
+                                        showAll = state.showAll,
+                                        onOpenZipEntry = viewModel::openZipEntry,
+                                        onLoadAll = viewModel::toggleShowAll,
+                                        modifier = Modifier.weight(0.52f)
+                                    )
+                                }
+                            }
+                        }
+                        doc != null -> {
+                            DocumentContentView(
+                                doc = doc,
+                                wrapLines = state.effectiveWrapLines,
+                                searchQuery = state.searchQuery,
+                                showAll = state.showAll,
+                                onOpenZipEntry = viewModel::openZipEntry,
+                                onLoadAll = viewModel::toggleShowAll,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        else -> {
+                            EmptyLandingPane(
+                                onPickFile = onPickFile,
+                                onPickFolder = onPickFolder,
+                                onOpenDrawer = { scope.launch { drawerState.open() } },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HtmlModePill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (selected) DrishtiColors.Accent else DrishtiColors.Hover)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 5.dp)
+    ) {
+        Text(
+            text = label,
+            color = if (selected) Color.White else DrishtiColors.Text,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+        )
     }
 }
 

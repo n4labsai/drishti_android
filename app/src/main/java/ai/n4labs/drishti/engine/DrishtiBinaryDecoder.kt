@@ -11,6 +11,7 @@ object DrishtiBinaryDecoder {
     private const val DOC_FLAG_ZIP = 8
     private const val DOC_FLAG_TRUNCATED = 16
     private const val DOC_FLAG_HAS_NOTES = 32
+    private const val DOC_FLAG_HTML = 64
 
     fun parseDetectResult(raw: String): Pair<String, String> {
         val parts = raw.split('\n')
@@ -85,6 +86,7 @@ object DrishtiBinaryDecoder {
             isZip = (docFlags and DOC_FLAG_ZIP) != 0,
             isTruncated = (docFlags and DOC_FLAG_TRUNCATED) != 0,
             hasNotesCapable = (docFlags and DOC_FLAG_HAS_NOTES) != 0,
+            isHtml = (docFlags and DOC_FLAG_HTML) != 0 || badge.equals("HTML", ignoreCase = true),
             renderMicros = renderUs,
             activePart = activePart,
             imageWidth = imageW,
@@ -99,6 +101,68 @@ object DrishtiBinaryDecoder {
             zipEntries = zipEntries,
             lines = lines
         )
+    }
+
+    /**
+     * Responsive default wrapping: prose documents, plain text, and HTML source wrap to fit
+     * the phone screen automatically; spreadsheets and structured code keep horizontal scroll
+     * unless the user toggles Wrap on.
+     */
+    fun defaultWrapFor(doc: DocumentView): Boolean {
+        return when (doc.kindLabel.lowercase()) {
+            "markdown", "docx", "odt", "rtf", "epub", "pdf", "pptx", "odp" -> true
+            "text" -> doc.badge.equals("TXT", ignoreCase = true) || doc.isHtml
+            else -> false
+        }
+    }
+
+    /**
+     * Inject a mobile viewport meta tag if an HTML page does not declare one,
+     * so desktop HTML files fit cleanly on narrow phone screens.
+     */
+    fun ensureResponsiveHtmlViewport(html: String): String {
+        val lower = html.lowercase()
+        if (lower.contains("name=\"viewport\"") || lower.contains("name='viewport'")) {
+            return html
+        }
+        val meta = "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">"
+        val headIdx = lower.indexOf("<head")
+        if (headIdx >= 0) {
+            val closeBracket = html.indexOf('>', startIndex = headIdx)
+            if (closeBracket >= 0) {
+                return html.substring(0, closeBracket + 1) + "\n" + meta + html.substring(closeBracket + 1)
+            }
+        }
+        return "$meta\n$html"
+    }
+
+    /**
+     * Split Blood's 8-character `"%6d  "` line-number prefix out of span 0 so the Android UI
+     * can render a compact fixed gutter and keep wrapped continuation lines aligned with column 0.
+     */
+    fun extractLineNumberPrefix(line: StyledLine): Pair<String?, StyledLine> {
+        if (line.spans.isEmpty()) return null to line
+        val first = line.spans[0]
+        val text = first.text
+        if (text.length < 8) return null to line
+        // Expect 0..5 leading spaces, 1..6 ASCII digits, and 2 trailing spaces at indices 6..7.
+        if (text[6] != ' ' || text[7] != ' ') return null to line
+        var i = 0
+        while (i < 6 && text[i] == ' ') i++
+        if (i == 6) return null to line
+        val digitStart = i
+        while (i < 6 && text[i] in '0'..'9') i++
+        if (i != 6) return null to line
+        val lineNo = text.substring(digitStart, 6)
+        val remainder = text.substring(8)
+        val newSpans = ArrayList<StyledSpan>(line.spans.size)
+        if (remainder.isNotEmpty()) {
+            newSpans.add(StyledSpan(first.rgb, remainder))
+        }
+        for (idx in 1 until line.spans.size) {
+            newSpans.add(line.spans[idx])
+        }
+        return lineNo to StyledLine(newSpans)
     }
 
     private fun readLpString(buf: ByteBuffer): String {

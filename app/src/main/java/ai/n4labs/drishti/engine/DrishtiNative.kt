@@ -57,6 +57,15 @@ object DrishtiNative {
         return nativeDecodeImage(name, data, entryPath, maxDim, expectedBytes, outMeta)
     }
 
+    fun extractZipEntry(
+        name: String,
+        data: ByteArray,
+        entryPath: String
+    ): ByteArray? {
+        ensureLoaded()
+        return nativeExtractZipEntry(name, data, entryPath)
+    }
+
     fun processRssBytes(): Long {
         ensureLoaded()
         return nativeProcessRssBytes()
@@ -81,6 +90,12 @@ object DrishtiNative {
         maxDim: Int,
         expectedBytes: Int,
         outMeta: IntArray
+    ): ByteArray?
+
+    private external fun nativeExtractZipEntry(
+        name: String,
+        data: ByteArray,
+        entryPath: String
     ): ByteArray?
 
     private external fun nativeProcessRssBytes(): Long

@@ -158,3 +158,12 @@ test "android_api: inspect xlsx, zip entries, and decode png image" {
         assert (img_env.view_of()[7] & DOC_FLAG_IMAGE) != 0
     }
 }
+
+test "android_api: html extension and doctype set DOC_FLAG_HTML" {
+    let html_env = android_inspect_document("index.html", b"<!DOCTYPE html><html><body>Hi</body></html>", 0, 200, 44, 0, "")
+    assert html_env.view_of()[6] == 0
+    assert (html_env.view_of()[7] & DOC_FLAG_HTML) != 0
+
+    let sniff_det = android_detect_bytes("page_without_ext", b"  <!doctype html>\n<html></html>")
+    assert (sniff_det.to_str() ?? "") == "text\nHTML"
+}

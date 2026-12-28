@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Drishti HTML Viewer Sample</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #0d1117;
+      color: #e6edf3;
+      margin: 0;
+      padding: 20px;
+      line-height: 1.6;
+    }
+    .card {
+      background: #161b22;
+      border: 1px solid #262c36;
+      border-radius: 12px;
+      padding: 18px;
+      margin-bottom: 16px;
+    }
+    h1 { color: #e11d48; margin-top: 0; font-size: 1.4rem; }
+    .pill {
+      display: inline-block;
+      background: #e11d48;
+      color: #fff;
+      font-size: 0.75rem;
+      font-weight: 700;
+      padding: 2px 10px;
+      border-radius: 999px;
+      margin-right: 6px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 10px;
+      font-size: 0.9rem;
+    }
+    th, td {
+      border-bottom: 1px solid #262c36;
+      padding: 8px 6px;
+      text-align: left;
+    }
+    th { color: #8b949e; }
+    code {
+      background: #21262d;
+      padding: 2px 6px;
+      border-radius: 4px;
+      color: #79c0ff;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <span class="pill">HTML</span>
+    <span class="pill">Blood Core</span>
+    <h1>Drishti HTML Preview</h1>
+    <p>Switch between <strong>Page</strong>, <strong>Source</strong>, and <strong>Split</strong> modes using the pills above. Scripts and external network requests are disabled for safe, offline, read-only viewing.</p>
+  </div>
+  <div class="card">
+    <table>
+      <thead>
+        <tr><th>Mode</th><th>Renderer</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>Page</code></td><td>Sandboxed offline Android WebView</td></tr>
+        <tr><td><code>Source</code></td><td>Blood syntax-highlighted HTML</td></tr>
+        <tr><td><code>Split</code></td><td>Rendered page + Blood source together</td></tr>
+      </tbody>
+    </table>
+  </div>
+</body>
+</html>

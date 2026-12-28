@@ -6,9 +6,9 @@ Drishti Android embeds the full Wave 1–4 Blood universal file-viewer engine (`
 
 ## Sideload APK (Android 9+ / arm64-v8a)
 
-- **Download:** [`drishti-v0.1.0-arm64.apk`](https://github.com/n4labsai/drishti_android/raw/v0.1.0/dist/drishti-v0.1.0-arm64.apk) (4.2 MB, R8-minified, v2-signed)
-- **SHA-256:** `47edd3f3372134c671d368c31b6b5074e13e3ccbd1dd41a8eedf698307dd4776`
-- Install directly on an Android 9+ (`arm64-v8a`) device or via `adb install dist/drishti-v0.1.0-arm64.apk`.
+- **Download:** [`drishti-v0.1.1-arm64.apk`](https://github.com/n4labsai/drishti_android/raw/v0.1.1/dist/drishti-v0.1.1-arm64.apk) (4.3 MB, R8-minified, v2-signed)
+- **SHA-256:** `e0dc83fc70b39c76612d8b2c242f1d131d79ca4f186f31337e0e31c33d2c3226`
+- Install directly on an Android 9+ (`arm64-v8a`) device (upgrades cleanly over v0.1.0) or via `adb install -r dist/drishti-v0.1.1-arm64.apk`.
 
 ## Architecture
 
