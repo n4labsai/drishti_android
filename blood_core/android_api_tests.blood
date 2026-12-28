@@ -1,0 +1,160 @@
+namespace drishti
+
+test "regression: m4a and avif ftyp detection" {
+    let m4a = b"\x00\x00\x00\x18ftypM4A \x00\x00\x00\x00M4A mp42isom"
+    assert detect("song.m4a", m4a, false) == .Audio
+    let mp4 = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2"
+    assert detect("clip.mp4", mp4, false) == .Video
+    let avif = b"\x00\x00\x00\x1cftypavif\x00\x00\x00\x00avifmif1"
+    assert detect("pic.avif", avif, false) == .Binary
+}
+
+test "regression: deep xml fails softly without stack overflow" {
+    let src = ""
+    for _ in 0..300 {
+        src.push("<a>")
+    }
+    src.push("leaf")
+    for _ in 0..300 {
+        src.push("</a>")
+    }
+    let out = std.bytes.Bytes.new()
+    let opts = Options.defaults()
+    opts.all = true
+    opts.color = false
+    render_xml_bytes("deep.xml", std.bytes.of_str(src), opts, mut out)?
+    let text = out.to_str() ?? ""
+    assert text.contains("parse error")
+    assert text.contains("128 levels")
+}
+
+test "regression: deep toml array fails softly without stack overflow" {
+    let src = "a = "
+    for _ in 0..200 {
+        src.push("[")
+    }
+    src.push("1")
+    for _ in 0..200 {
+        src.push("]")
+    }
+    let out = std.bytes.Bytes.new()
+    let opts = Options.defaults()
+    opts.all = true
+    opts.color = false
+    render_toml_bytes("deep.toml", std.bytes.of_str(src), opts, mut out)?
+    let text = out.to_str() ?? ""
+    assert text.contains("parse error")
+    assert text.contains("64 levels")
+}
+
+test "regression: deep yaml flow sequence fails softly without stack overflow" {
+    let src = ""
+    for _ in 0..200 {
+        src.push("[")
+    }
+    src.push("1")
+    for _ in 0..200 {
+        src.push("]")
+    }
+    let out = std.bytes.Bytes.new()
+    let opts = Options.defaults()
+    opts.all = true
+    opts.color = false
+    render_yaml_bytes("deep.yaml", std.bytes.of_str(src), opts, mut out)?
+    let text = out.to_str() ?? ""
+    assert text.contains("parse error")
+    assert text.contains("64 levels")
+}
+
+test "regression: toml unicode escapes decode properly" {
+    let src = "cafe = \"caf\\u00e9\"\nemoji = \"\\U0001F600\"\n"
+    let out = std.bytes.Bytes.new()
+    let opts = Options.defaults()
+    opts.color = false
+    render_toml_bytes("u.toml", std.bytes.of_str(src), opts, mut out)?
+    let text = out.to_str() ?? ""
+    assert text.contains("café")
+    assert text.contains("😀")
+}
+
+test "regression: rtf escaped braces inside skipped destination" {
+    let rtf1 = b"{\\rtf1 {\\*\\generator foo \\} bar} Visible Text}"
+    let out1 = std.bytes.Bytes.new()
+    let opts = Options.defaults()
+    opts.color = false
+    render_rtf_bytes("a.rtf", rtf1, opts, mut out1)?
+    let t1 = out1.to_str() ?? ""
+    assert t1.contains("Visible Text")
+    assert !t1.contains("bar")
+
+    let rtf2 = b"{\\rtf1 {\\*\\generator foo \\{ bar} Visible Text}"
+    let out2 = std.bytes.Bytes.new()
+    render_rtf_bytes("b.rtf", rtf2, opts, mut out2)?
+    let t2 = out2.to_str() ?? ""
+    assert t2.contains("Visible Text")
+}
+
+test "regression: json bom, color, and line budget" {
+    let bom_json = b"\xef\xbb\xbf{\"a\": 1, \"b\": 2, \"c\": 3, \"d\": 4}"
+    let out = std.bytes.Bytes.new()
+    let opts = Options.defaults()
+    opts.color = true
+    opts.lines = 2
+    render_json_bytes("bom.json", bom_json, opts, mut out)?
+    let text = out.to_str() ?? ""
+    assert text.contains("\x1b[35m")
+    assert text.contains("truncated")
+}
+
+test "regression: table sanitizes embedded newlines" {
+    let csv = b"name,bio\n\"Alice\",\"line1\nline2\"\n"
+    let out = std.bytes.Bytes.new()
+    let opts = Options.defaults()
+    opts.color = false
+    render_csv_bytes("c.csv", csv, .Csv, opts, mut out)?
+    let text = out.to_str() ?? ""
+    assert text.contains("line1 / line2")
+}
+
+test "android_api: detect and inspect envelope across formats" {
+    let det = android_detect_bytes("main.py", b"def hi(): pass\n")
+    let det_str = det.to_str() ?? ""
+    assert det_str == "text\nPY"
+
+    let py_env = android_inspect_document("main.py", b"def hi():\n    return 42\n", 0, 200, 80, 0, "")
+    let py_bytes = py_env.view_of()
+    assert py_bytes.len() > 24
+    assert py_bytes[0] == 'D' && py_bytes[1] == 'R' && py_bytes[2] == 'S' && py_bytes[3] == 'H'
+    assert py_bytes[6] == 0 // status OK
+    assert (py_bytes[7] & DOC_FLAG_CODE) != 0
+
+    // Corrupt PDF returns clean ERROR envelope instead of trapping or failing silently
+    let bad_pdf = android_inspect_document("broken.pdf", b"%PDF-1.4\nmissing eof", 0, 200, 80, 0, "")
+    let bad_bytes = bad_pdf.view_of()
+    assert bad_bytes[0] == 'D' && bad_bytes[6] == 1 // status ERROR
+}
+
+test "android_api: inspect xlsx, zip entries, and decode png image" {
+    provide { std.sys.Host } {
+        let xlsx_data = std.sys.Fs.read("fixtures/sample.xlsx")?
+        let xlsx_env = android_inspect_document("sample.xlsx", xlsx_data, 1, 200, 80, 0, "")
+        assert xlsx_env.view_of()[6] == 0 // status OK
+        assert (xlsx_env.view_of()[7] & DOC_FLAG_TABLE) != 0
+
+        let zip_data = std.sys.Fs.read("fixtures/sample.zip")?
+        let zip_env = android_inspect_document("sample.zip", zip_data, 0, 200, 80, 0, "")
+        assert zip_env.view_of()[6] == 0
+        assert (zip_env.view_of()[7] & DOC_FLAG_ZIP) != 0
+
+        // Inspect nested member inside zip
+        let inner_env = android_inspect_document("sample.zip", zip_data, 0, 200, 80, 0, "hello.txt")
+        assert inner_env.view_of()[6] == 0
+        assert (inner_env.view_of()[7] & DOC_FLAG_CODE) != 0
+
+        // Inspect and decode image
+        let png_data = std.sys.Fs.read("fixtures/sample_art.png")?
+        let img_env = android_inspect_document("sample_art.png", png_data, 0, 200, 80, 0, "")
+        assert img_env.view_of()[6] == 0
+        assert (img_env.view_of()[7] & DOC_FLAG_IMAGE) != 0
+    }
+}

@@ -1,0 +1,18 @@
+# Gradle & Android Studio
+.gradle/
+build/
+app/build/
+app/.cxx/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+
+# Blood caches & host scratch outputs
+blood_core/.blood-cache/
+*.o
+*.a
+
+# Built APKs (distribute via GitHub Releases)
+*.apk

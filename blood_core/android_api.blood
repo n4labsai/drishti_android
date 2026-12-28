@@ -1,0 +1,672 @@
+namespace drishti
+
+const ANDROID_FLAG_ALL: u32 = 1
+const ANDROID_FLAG_NOTES: u32 = 2
+const ANDROID_FLAG_PLAIN: u32 = 4
+
+const DOC_FLAG_IMAGE: u8 = 1
+const DOC_FLAG_CODE: u8 = 2
+const DOC_FLAG_TABLE: u8 = 4
+const DOC_FLAG_ZIP: u8 = 8
+const DOC_FLAG_TRUNCATED: u8 = 16
+const DOC_FLAG_HAS_NOTES: u8 = 32
+
+pub struct AndroidZipEntry {
+    pub path: str
+    pub method: str
+    pub size_str: str
+    pub badge: str
+}
+
+/// Exported: write the core engine version string into `out`.
+/// Returns required byte length; writes into `out` when `out.len() >= needed`.
+@export("drishti_core_version")
+pub fn drishti_core_version(mut out: [u8]) -> i64 {
+    let ver = std.bytes.of_str("0.1.0-android")
+    write_slice_result(ver, mut out)
+}
+
+/// Exported: fast format detection from filename + prefix bytes (e.g. 512 bytes).
+/// Writes "<kind_label>\n<badge>" into `out` and returns required byte length.
+@export("drishti_detect_bytes")
+pub fn drishti_detect_bytes(name: [u8], prefix: [u8], mut out: [u8]) -> i64 {
+    let encoded = android_detect_bytes(lossy(name), prefix)
+    write_slice_result(encoded.view_of(), mut out)
+}
+
+/// Exported: inspect and render any supported file (or a member inside a zip)
+/// into the compact DRSH v1 little-endian binary envelope.
+/// Returns total envelope byte size; copies into `out` if `out.len() >= total`.
+@export("drishti_inspect_document")
+pub fn drishti_inspect_document(
+    name: [u8],
+    data: [u8],
+    part_idx: u32,
+    max_lines: u32,
+    width: u32,
+    flags: u32,
+    entry_path: [u8],
+    mut out: [u8]
+) -> i64 {
+    let buf = android_inspect_document(
+        lossy(name),
+        data,
+        part_idx.to_u64(),
+        max_lines.to_u64(),
+        width.to_u64(),
+        flags,
+        lossy(entry_path)
+    )
+    write_slice_result(buf.view_of(), mut out)
+}
+
+/// Exported: decode PNG/JPEG/GIF/WebP bytes (or an image inside a zip entry)
+/// to RGBA8888 pixels, optionally downscaled so max(w, h) <= max_dim.
+/// Writes [dst_w, dst_h, orig_w, orig_h, channels] into `out_meta` (if len >= 5).
+/// Returns required RGBA byte count, or -1 on decode error.
+@export("drishti_decode_image")
+pub fn drishti_decode_image(
+    name: [u8],
+    data: [u8],
+    entry_path: [u8],
+    max_dim: u32,
+    mut out_meta: [u32],
+    mut out_rgba: [u8]
+) -> i64 {
+    let ep = lossy(entry_path)
+    let target_name = if ep.is_empty() { lossy(name) } else { ep.clone() }
+    let extracted: Vec<u8> = []
+    let use_extracted = false
+    if !ep.is_empty() {
+        let member = try {
+            extract_zip_entry(lossy(name), data, ep)?
+        } catch {
+            Error.Io { .. } | Error.Malformed { .. } | Error.Missing { .. } | Error.Limit { .. } => return -1
+        }
+        extracted = member
+        use_extracted = true
+    }
+    let payload: [u8] = if use_extracted { extracted.view_of() } else { data }
+    let kind = detect(target_name, payload, false)
+    if !kind.is_image() {
+        return -1
+    }
+    let caps = image.Caps.default()
+    let img = try {
+        image.decode(payload, caps)?
+    } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return -1
+    }
+    let orig_w = img.w.to_u64()
+    let orig_h = img.h.to_u64()
+    if orig_w == 0 || orig_h == 0 {
+        return -1
+    }
+    let limit = max_dim.to_u64()
+    let dst_w = orig_w
+    let dst_h = orig_h
+    if limit > 0 && (orig_w > limit || orig_h > limit) {
+        if orig_w >= orig_h {
+            dst_w = limit
+            dst_h = std.num.max(1, orig_h * limit / orig_w)
+        } else {
+            dst_h = limit
+            dst_w = std.num.max(1, orig_w * limit / orig_h)
+        }
+    }
+    if out_meta.len() >= 5 {
+        out_meta[0] = dst_w.to_u32()
+        out_meta[1] = dst_h.to_u32()
+        out_meta[2] = orig_w.to_u32()
+        out_meta[3] = orig_h.to_u32()
+        out_meta[4] = 4
+    }
+    let needed = dst_w * dst_h * 4
+    if out_rgba.len() < needed {
+        return needed.to_i64()
+    }
+    if dst_w == orig_w && dst_h == orig_h {
+        let count = std.num.min(needed, img.pixels.len())
+        for i in 0..count {
+            out_rgba[i] = img.pixels[i]
+        }
+        return needed.to_i64()
+    }
+    // Nearest-neighbor downscale when image exceeds max_dim.
+    for dy in 0..dst_h {
+        let sy = std.num.min(dy * orig_h / dst_h, orig_h - 1)
+        for dx in 0..dst_w {
+            let sx = std.num.min(dx * orig_w / dst_w, orig_w - 1)
+            let si = (sy * orig_w + sx) * 4
+            let di = (dy * dst_w + dx) * 4
+            if si + 3 < img.pixels.len() {
+                out_rgba[di] = img.pixels[si]
+                out_rgba[di + 1] = img.pixels[si + 1]
+                out_rgba[di + 2] = img.pixels[si + 2]
+                out_rgba[di + 3] = img.pixels[si + 3]
+            }
+        }
+    }
+    needed.to_i64()
+}
+
+pub fn android_detect_bytes(name: str, prefix: [u8]) -> std.bytes.Bytes {
+    let kind = detect(name, prefix, false)
+    let badge = android_badge_for_path(name, kind)
+    let out = std.bytes.Bytes.new()
+    out.push_str(kind.label())
+    out.push_byte('\n')
+    out.push_str(badge)
+    out
+}
+
+pub fn android_badge_for_path(path: str, kind: Kind) -> str {
+    let ext = extension_lower(path)
+    match ext {
+        "py" => "PY",
+        "bl" => "BL",
+        "blood" => "BL",
+        "js" => "JS",
+        "ts" => "TS",
+        "rs" => "RS",
+        "go" => "GO",
+        "c" => "C",
+        "h" => "H",
+        "sh" => "SH",
+        "html" => "HTML",
+        "htm" => "HTML",
+        "css" => "CSS",
+        "sql" => "SQL",
+        "kt" => "KT",
+        "java" => "JAVA",
+        "yaml" => "YAML",
+        "yml" => "YAML",
+        "toml" => "TOML",
+        "xml" => "XML",
+        "xsd" => "XML",
+        "xsl" => "XML",
+        "xslt" => "XML",
+        "plist" => "XML",
+        "csproj" => "XML",
+        _ => android_kind_badge(kind),
+    }
+}
+
+priv fn android_kind_badge(kind: Kind) -> str {
+    match kind {
+        .Text => "TXT",
+        .Markdown => "MD",
+        .Csv => "CSV",
+        .Tsv => "TSV",
+        .Json => "JSON",
+        .Xlsx => "XLS",
+        .Docx => "DOC",
+        .Png => "PNG",
+        .Jpeg => "JPG",
+        .Gif => "GIF",
+        .Webp => "WEBP",
+        .Directory => "DIR",
+        .Zip => "ZIP",
+        .Binary => "BIN",
+        .Pdf => "PDF",
+        .Pptx => "PPT",
+        .Audio => "AUD",
+        .Video => "VID",
+        .Rtf => "RTF",
+        .Odt => "ODT",
+        .Ods => "ODS",
+        .Odp => "ODP",
+        .Epub => "EPUB",
+        .Yaml => "YAML",
+        .Toml => "TOML",
+        .Xml => "XML",
+    }
+}
+
+pub fn android_inspect_document(
+    name: str,
+    data: [u8],
+    part_idx: u64,
+    max_lines: u64,
+    width: u64,
+    flags: u32,
+    entry_path: str
+) -> std.bytes.Bytes {
+    let t0 = std.perf.now_ns()
+    let target_name = name.clone()
+    let extracted: Vec<u8> = []
+    let use_extracted = false
+
+    if !entry_path.is_empty() {
+        let member = try {
+            extract_zip_entry(name, data, entry_path)?
+        } catch {
+            e => {
+                let elapsed_us = (std.perf.now_ns() - t0) / 1000
+                return encode_error_envelope(.Zip, "ZIP", elapsed_us, e.message())
+            }
+        }
+        target_name = entry_path.clone()
+        extracted = member
+        use_extracted = true
+    }
+
+    let payload: [u8] = if use_extracted { extracted.view_of() } else { data }
+    let kind = detect(target_name, payload, false)
+    let badge = android_badge_for_path(target_name, kind)
+
+    let doc_flags: u8 = 0
+    if kind.is_image() {
+        doc_flags = doc_flags | DOC_FLAG_IMAGE
+    }
+    if kind is .Text {
+        doc_flags = doc_flags | DOC_FLAG_CODE
+    }
+    if kind is .Csv || kind is .Tsv || kind is .Xlsx || kind is .Ods {
+        doc_flags = doc_flags | DOC_FLAG_TABLE
+    }
+    if kind is .Zip {
+        doc_flags = doc_flags | DOC_FLAG_ZIP
+    }
+    if kind is .Pptx || kind is .Odp {
+        doc_flags = doc_flags | DOC_FLAG_HAS_NOTES
+    }
+
+    // Images: inspect header fast without decoding full pixels in inspect call.
+    if kind.is_image() {
+        let caps = image.Caps.default()
+        let header = try {
+            image.inspect(payload, caps)?
+        } catch {
+            image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
+                let elapsed_us = (std.perf.now_ns() - t0) / 1000
+                return encode_error_envelope(kind, badge, elapsed_us, "image decode failed")
+            }
+        }
+        let sub = ""
+        sub.push_u64(header.w.to_u64())
+        sub.push("×")
+        sub.push_u64(header.h.to_u64())
+        sub.push(" · ")
+        sub.push_u64(header.channels.to_u64())
+        sub.push(" ch")
+        if header.has_alpha {
+            sub.push(" · alpha")
+        }
+        sub.push(" · ")
+        sub.push(human_size(payload.len()))
+        let elapsed_us = (std.perf.now_ns() - t0) / 1000
+        return encode_envelope(
+            EnvelopeHeader {
+                status: 0,
+                doc_flags,
+                render_us: elapsed_us,
+                active_part: 0,
+                image_w: header.w,
+                image_h: header.h,
+                image_channels: header.channels,
+                image_has_alpha: header.has_alpha,
+                kind_label: kind.label(),
+                badge,
+                subtitle: sub,
+                error_msg: "",
+            },
+            [],
+            [],
+            []
+        )
+    }
+
+    // Collect parts safely inside try/catch so corrupt multi-part docs never fail silently.
+    let parts: Vec<str> = try {
+        android_part_labels(target_name, payload, kind)?
+    } catch {
+        e => {
+            let elapsed_us = (std.perf.now_ns() - t0) / 1000
+            return encode_error_envelope(kind, badge, elapsed_us, e.message())
+        }
+    }
+
+    let active_part = if parts.is_empty() {
+        0
+    } else if part_idx >= parts.len() {
+        parts.len() - 1
+    } else {
+        part_idx
+    }
+
+    // Collect structured zip entries for interactive archive browsing on Android.
+    let zip_entries: Vec<AndroidZipEntry> = if kind is .Zip {
+        try {
+            android_zip_entries(target_name, payload)?
+        } catch {
+            e => {
+                let elapsed_us = (std.perf.now_ns() - t0) / 1000
+                return encode_error_envelope(kind, badge, elapsed_us, e.message())
+            }
+        }
+    } else {
+        []
+    }
+
+    let opts = android_build_options(kind, parts, active_part, max_lines, width, flags)
+    let rendered = std.bytes.Bytes.new()
+    try {
+        render_bytes(target_name, payload, kind, opts, mut rendered)?
+    } catch {
+        e => {
+            let elapsed_us = (std.perf.now_ns() - t0) / 1000
+            return encode_error_envelope(kind, badge, elapsed_us, e.message())
+        }
+    }
+
+    let text = rendered.to_str() ?? lossy(rendered.view_of())
+    let raw_lines = gui_parse_ansi(text)
+    let subtitle = android_extract_subtitle(raw_lines, payload.len(), kind, parts.len(), zip_entries.len())
+    let body_lines = android_drop_header(move raw_lines)
+    if android_has_truncation(body_lines) {
+        doc_flags = doc_flags | DOC_FLAG_TRUNCATED
+    }
+
+    let elapsed_us = (std.perf.now_ns() - t0) / 1000
+    encode_envelope(
+        EnvelopeHeader {
+            status: 0,
+            doc_flags,
+            render_us: elapsed_us,
+            active_part,
+            image_w: 0,
+            image_h: 0,
+            image_channels: 0,
+            image_has_alpha: false,
+            kind_label: kind.label(),
+            badge,
+            subtitle,
+            error_msg: "",
+        },
+        parts,
+        zip_entries,
+        body_lines
+    )
+}
+
+priv fn extract_zip_entry(zip_name: str, data: [u8], entry_path: str) -> Vec<u8> fails { Error } {
+    let archive = try {
+        zip.Archive.from_bytes(data)?
+    } catch {
+        zip.Error.Truncated | zip.Error.Malformed | zip.Error.InvalidName { .. } | zip.Error.DuplicateEntry | zip.Error.Overlap | zip.Error.Unsupported { .. } | zip.Error.TooManyEntries { .. } | zip.Error.ArchiveTooLarge { .. } | zip.Error.EntryTooLarge { .. } | zip.Error.AggregateTooLarge { .. } | zip.Error.InflatedTooLarge { .. } | zip.Error.SizeMismatch | zip.Error.CrcMismatch | zip.Error.Missing => fail .Malformed { path: zip_name.clone(), detail: "invalid zip archive" }
+    }
+    try {
+        zip.Archive.bytes(archive, entry_path, zip.Options.default())?
+    } catch {
+        zip.Error.Truncated | zip.Error.Malformed | zip.Error.InvalidName { .. } | zip.Error.DuplicateEntry | zip.Error.Overlap | zip.Error.Unsupported { .. } | zip.Error.TooManyEntries { .. } | zip.Error.ArchiveTooLarge { .. } | zip.Error.EntryTooLarge { .. } | zip.Error.AggregateTooLarge { .. } | zip.Error.InflatedTooLarge { .. } | zip.Error.SizeMismatch | zip.Error.CrcMismatch | zip.Error.Missing => fail .Missing { path: entry_path.clone() }
+    }
+}
+
+priv fn android_zip_entries(path: str, data: [u8]) -> Vec<AndroidZipEntry> fails { Error } {
+    let archive = try {
+        zip.Archive.from_bytes(data)?
+    } catch {
+        zip.Error.Truncated | zip.Error.Malformed | zip.Error.InvalidName { .. } | zip.Error.DuplicateEntry | zip.Error.Overlap | zip.Error.Unsupported { .. } | zip.Error.TooManyEntries { .. } | zip.Error.ArchiveTooLarge { .. } | zip.Error.EntryTooLarge { .. } | zip.Error.AggregateTooLarge { .. } | zip.Error.InflatedTooLarge { .. } | zip.Error.SizeMismatch | zip.Error.CrcMismatch | zip.Error.Missing => fail .Malformed { path: path.clone(), detail: "invalid zip archive" }
+    }
+    let entries = zip.Archive.entries(archive)
+    let out = Vec.new()
+    for e in entries {
+        let method = match e.method {
+            .Stored => "stored",
+            .Deflated => "deflate",
+        }
+        let k = detect(e.path, b"", false)
+        let badge = android_badge_for_path(e.path, k)
+        out.push(AndroidZipEntry {
+            path: e.path.clone(),
+            method,
+            size_str: human_size(e.uncompressed_size),
+            badge,
+        })
+    }
+    out
+}
+
+priv fn android_part_labels(path: str, data: [u8], kind: Kind) -> Vec<str> fails { Error } {
+    match kind {
+        .Xlsx => {
+            let book = open_workbook(path, data)?
+            let names = Vec.new()
+            for sh in book.sheets {
+                names.push(sh.name.clone())
+            }
+            names
+        },
+        .Ods => ods_sheet_names(path, data)?,
+        .Pdf => pdf_page_labels(path, data)?,
+        .Pptx => pptx_slide_labels(path, data)?,
+        .Odp => odp_slide_labels(path, data)?,
+        .Epub => epub_chapter_labels(path, data)?,
+        _ => [],
+    }
+}
+
+priv fn android_build_options(
+    kind: Kind,
+    parts: Vec<str>,
+    part: u64,
+    max_lines: u64,
+    width: u64,
+    flags: u32
+) -> Options {
+    let sheet = ""
+    let page: u64 = 0
+    let slide: u64 = 0
+    let chapter: u64 = 0
+    let show_all = (flags & ANDROID_FLAG_ALL) != 0
+    let show_notes = (flags & ANDROID_FLAG_NOTES) != 0
+    let plain = (flags & ANDROID_FLAG_PLAIN) != 0
+    let depth = ((flags >> 8) & 0xff).to_u64()
+
+    if (kind is .Xlsx || kind is .Ods) && part < parts.len() {
+        sheet = parts[part].clone()
+    }
+    if !show_all {
+        if kind is .Pdf {
+            page = part + 1
+        }
+        if kind is .Pptx || kind is .Odp {
+            slide = part + 1
+        }
+        if kind is .Epub {
+            chapter = part + 1
+        }
+    }
+    let lines = if max_lines == 0 { 2000 } else { max_lines }
+    let w = if width < 24 { 80 } else { width }
+    Options {
+        lines,
+        all: show_all,
+        width: w,
+        color: !plain,
+        sheet,
+        entry: "",
+        plain,
+        preview: false,
+        page,
+        pages: "",
+        slide,
+        notes: show_notes,
+        chapter,
+        depth,
+    }
+}
+
+priv fn android_extract_subtitle(
+    lines: Vec<GuiLine>,
+    size_bytes: u64,
+    kind: Kind,
+    part_count: u64,
+    zip_count: u64
+) -> str {
+    if !lines.is_empty() {
+        let first = gui_line_text(lines[0].clone())
+        if first.starts_with("drishti") {
+            let bracket = first.find("]") ?? first.len()
+            if bracket + 1 < first.len() {
+                let tail = first[(bracket + 1)..].trim()
+                if !tail.is_empty() {
+                    let s = ""
+                    s.push(tail)
+                    if !tail.ends_with(" B") && !tail.ends_with(" KiB") && !tail.ends_with(" MiB") {
+                        s.push(" · ")
+                        s.push(human_size(size_bytes))
+                    }
+                    return s
+                }
+            }
+        }
+    }
+    let out = ""
+    if kind is .Zip {
+        out.push_u64(zip_count)
+        out.push(" entries · ")
+    } else if part_count > 0 {
+        out.push_u64(part_count)
+        out.push(" parts · ")
+    }
+    out.push(human_size(size_bytes))
+    out
+}
+
+priv fn android_drop_header(move lines: Vec<GuiLine>) -> Vec<GuiLine> {
+    if lines.is_empty() {
+        return lines
+    }
+    let first = gui_line_text(lines[0].clone())
+    if !first.starts_with("drishti") {
+        return lines
+    }
+    let out = Vec.new()
+    for i in 1..lines.len() {
+        out.push(lines[i].clone())
+    }
+    out
+}
+
+priv fn android_has_truncation(lines: Vec<GuiLine>) -> bool {
+    if lines.is_empty() {
+        return false
+    }
+    let last = gui_line_text(lines[lines.len() - 1].clone())
+    last.starts_with("... truncated") || last.starts_with("... ")
+}
+
+struct EnvelopeHeader {
+    status: u8
+    doc_flags: u8
+    render_us: u64
+    active_part: u64
+    image_w: u32
+    image_h: u32
+    image_channels: u8
+    image_has_alpha: bool
+    kind_label: str
+    badge: str
+    subtitle: str
+    error_msg: str
+}
+
+priv fn encode_error_envelope(kind: Kind, badge: str, elapsed_us: u64, msg: str) -> std.bytes.Bytes {
+    encode_envelope(
+        EnvelopeHeader {
+            status: 1,
+            doc_flags: 0,
+            render_us: elapsed_us,
+            active_part: 0,
+            image_w: 0,
+            image_h: 0,
+            image_channels: 0,
+            image_has_alpha: false,
+            kind_label: kind.label(),
+            badge: badge.clone(),
+            subtitle: "error",
+            error_msg: msg.clone(),
+        },
+        [],
+        [],
+        []
+    )
+}
+
+priv fn encode_envelope(
+    h: EnvelopeHeader,
+    parts: Vec<str>,
+    zip_entries: Vec<AndroidZipEntry>,
+    lines: Vec<GuiLine>
+) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("DRSH")
+    push_u16_le(mut out, 1)
+    out.push_byte(h.status)
+    out.push_byte(h.doc_flags)
+    push_u32_le(mut out, h.render_us.to_u32())
+    push_u32_le(mut out, h.active_part.to_u32())
+    push_u32_le(mut out, h.image_w)
+    push_u32_le(mut out, h.image_h)
+    out.push_byte(h.image_channels)
+    out.push_byte(if h.image_has_alpha { 1 } else { 0 })
+    push_lp_str(mut out, h.kind_label)
+    push_lp_str(mut out, h.badge)
+    push_lp_str(mut out, h.subtitle)
+    push_lp_str(mut out, h.error_msg)
+
+    push_u32_le(mut out, parts.len().to_u32())
+    for p in parts {
+        push_lp_str(mut out, p)
+    }
+
+    push_u32_le(mut out, zip_entries.len().to_u32())
+    for ze in zip_entries {
+        push_lp_str(mut out, ze.path)
+        push_lp_str(mut out, ze.method)
+        push_lp_str(mut out, ze.size_str)
+        push_lp_str(mut out, ze.badge)
+    }
+
+    push_u32_le(mut out, lines.len().to_u32())
+    for line in lines {
+        let n_spans = std.num.min(line.spans.len(), 65535)
+        push_u16_le(mut out, n_spans.to_u16())
+        for i in 0..n_spans {
+            let sp = line.spans[i].clone()
+            push_u32_le(mut out, sp.rgb)
+            push_lp_str(mut out, sp.text)
+        }
+    }
+    out
+}
+
+priv fn push_u16_le(mut out: std.bytes.Bytes, v: u16) {
+    out.push_byte((v & 0xff).to_u8())
+    out.push_byte(((v >> 8) & 0xff).to_u8())
+}
+
+priv fn push_u32_le(mut out: std.bytes.Bytes, v: u32) {
+    out.push_byte((v & 0xff).to_u8())
+    out.push_byte(((v >> 8) & 0xff).to_u8())
+    out.push_byte(((v >> 16) & 0xff).to_u8())
+    out.push_byte(((v >> 24) & 0xff).to_u8())
+}
+
+priv fn push_lp_str(mut out: std.bytes.Bytes, s: str) {
+    let raw = std.bytes.of_str(s)
+    push_u32_le(mut out, raw.len().to_u32())
+    out.push_bytes(raw)
+}
+
+priv fn write_slice_result(src: [u8], mut out: [u8]) -> i64 {
+    let n = src.len()
+    if out.len() >= n {
+        for i in 0..n {
+            out[i] = src[i]
+        }
+    }
+    n.to_i64()
+}

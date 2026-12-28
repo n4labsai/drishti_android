@@ -1,0 +1,1 @@
+-keep class ai.n4labs.drishti.engine.DrishtiNative { *; }
