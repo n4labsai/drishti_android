@@ -4,6 +4,12 @@
 
 Drishti Android embeds the full Wave 1–4 Blood universal file-viewer engine (`libdrishti_core.so`, compiled with Blood `0.0.25` for `aarch64-unknown-linux-android28` / `arm64-v8a`) behind a thin C JNI bridge (`libdrishti_jni.so`) and a studio-dark Kotlin + Jetpack Compose UI.
 
+## Sideload APK (Android 9+ / arm64-v8a)
+
+- **Download:** [`drishti-v0.1.0-arm64.apk`](https://github.com/n4labsai/drishti_android/raw/v0.1.0/dist/drishti-v0.1.0-arm64.apk) (4.2 MB, R8-minified, v2-signed)
+- **SHA-256:** `47edd3f3372134c671d368c31b6b5074e13e3ccbd1dd41a8eedf698307dd4776`
+- Install directly on an Android 9+ (`arm64-v8a`) device or via `adb install dist/drishti-v0.1.0-arm64.apk`.
+
 ## Architecture
 
 ```text

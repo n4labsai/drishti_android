@@ -14,5 +14,6 @@ blood_core/.blood-cache/
 *.o
 *.a
 
-# Built APKs (distribute via GitHub Releases)
+# Built APKs (ignore scratch/build APKs, allow tagged dist APKs)
 *.apk
+!dist/*.apk
