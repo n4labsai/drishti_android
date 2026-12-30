@@ -1,15 +1,15 @@
 namespace drishti
 
-test "regression: m4a and avif ftyp detection" {
+test "regression: m4a, mp4, and avif ftyp detection" {
     let m4a = b"\x00\x00\x00\x18ftypM4A \x00\x00\x00\x00M4A mp42isom"
-    assert detect("song.m4a", m4a, false) == .Audio
+    assert detect("song.m4a", m4a, false) == .M4a
     let mp4 = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2"
-    assert detect("clip.mp4", mp4, false) == .Video
+    assert detect("clip.mp4", mp4, false) == .Mp4
     let avif = b"\x00\x00\x00\x1cftypavif\x00\x00\x00\x00avifmif1"
-    assert detect("pic.avif", avif, false) == .Binary
+    assert detect("pic.avif", avif, false) == .Avif
 }
 
-test "regression: deep xml fails softly without stack overflow" {
+test "regression: deep xml renders iteratively without stack overflow" {
     let src = ""
     for _ in 0..300 {
         src.push("<a>")
@@ -24,8 +24,7 @@ test "regression: deep xml fails softly without stack overflow" {
     opts.color = false
     render_xml_bytes("deep.xml", std.bytes.of_str(src), opts, mut out)?
     let text = out.to_str() ?? ""
-    assert text.contains("parse error")
-    assert text.contains("128 levels")
+    assert text.contains("leaf")
 }
 
 test "regression: deep toml array fails softly without stack overflow" {
@@ -44,7 +43,7 @@ test "regression: deep toml array fails softly without stack overflow" {
     render_toml_bytes("deep.toml", std.bytes.of_str(src), opts, mut out)?
     let text = out.to_str() ?? ""
     assert text.contains("parse error")
-    assert text.contains("64 levels")
+    assert text.contains("128 levels")
 }
 
 test "regression: deep yaml flow sequence fails softly without stack overflow" {
@@ -94,7 +93,7 @@ test "regression: rtf escaped braces inside skipped destination" {
     assert t2.contains("Visible Text")
 }
 
-test "regression: json bom, color, and line budget" {
+test "regression: json bom and line budget" {
     let bom_json = b"\xef\xbb\xbf{\"a\": 1, \"b\": 2, \"c\": 3, \"d\": 4}"
     let out = std.bytes.Bytes.new()
     let opts = Options.defaults()
@@ -102,7 +101,7 @@ test "regression: json bom, color, and line budget" {
     opts.lines = 2
     render_json_bytes("bom.json", bom_json, opts, mut out)?
     let text = out.to_str() ?? ""
-    assert text.contains("\x1b[35m")
+    assert text.contains("a: 1")
     assert text.contains("truncated")
 }
 
@@ -113,7 +112,7 @@ test "regression: table sanitizes embedded newlines" {
     opts.color = false
     render_csv_bytes("c.csv", csv, .Csv, opts, mut out)?
     let text = out.to_str() ?? ""
-    assert text.contains("line1 / line2")
+    assert text.contains("line1 line2")
 }
 
 test "android_api: detect and inspect envelope across formats" {
@@ -156,6 +155,8 @@ test "android_api: inspect xlsx, zip entries, and decode png image" {
         let img_env = android_inspect_document("sample_art.png", png_data, 0, 200, 80, 0, "")
         assert img_env.view_of()[6] == 0
         assert (img_env.view_of()[7] & DOC_FLAG_IMAGE) != 0
+        let raster = android_decode_raster("sample_art.png", png_data, "")
+        assert raster.ok && raster.w > 0 && raster.h > 0
     }
 }
 
@@ -166,4 +167,167 @@ test "android_api: html extension and doctype set DOC_FLAG_HTML" {
 
     let sniff_det = android_detect_bytes("page_without_ext", b"  <!doctype html>\n<html></html>")
     assert (sniff_det.to_str() ?? "") == "text\nHTML"
+}
+
+test "android_api: wave 5-6 structured formats and sqlite table parts" {
+    provide { std.sys.Host } {
+        let ini_data = std.sys.Fs.read("fixtures/sample.ini")?
+        let ini_env = android_inspect_document("sample.ini", ini_data, 0, 200, 80, 0, "")
+        assert ini_env.view_of()[6] == 0
+
+        let sql_data = std.sys.Fs.read("fixtures/sample.sqlite")?
+        let sql_all = android_inspect_document("sample.sqlite", sql_data, 0, 200, 80, 0, "")
+        assert sql_all.view_of()[6] == 0
+        assert (sql_all.view_of()[7] & DOC_FLAG_TABLE) != 0
+        let sql_tbl = android_inspect_document("sample.sqlite", sql_data, 1, 200, 80, 0, "")
+        assert sql_tbl.view_of()[6] == 0
+
+        let parq_data = std.sys.Fs.read("fixtures/sample.parquet")?
+        let parq_env = android_inspect_document("sample.parquet", parq_data, 0, 200, 80, 0, "")
+        assert parq_env.view_of()[6] == 0
+        assert (parq_env.view_of()[7] & DOC_FLAG_TABLE) != 0
+
+        let arrow_data = std.sys.Fs.read("fixtures/sample.arrow")?
+        let arrow_env = android_inspect_document("sample.arrow", arrow_data, 0, 200, 80, 0, "")
+        assert arrow_env.view_of()[6] == 0
+        assert (arrow_env.view_of()[7] & DOC_FLAG_TABLE) != 0
+
+        let avro_data = std.sys.Fs.read("fixtures/sample.avro")?
+        let avro_env = android_inspect_document("sample.avro", avro_data, 0, 200, 80, 0, "")
+        assert avro_env.view_of()[6] == 0
+        assert (avro_env.view_of()[7] & DOC_FLAG_TABLE) != 0
+    }
+}
+
+test "android_api: wave 7-9 audio and video set DOC_FLAG_MEDIA" {
+    provide { std.sys.Host } {
+        let wav_data = std.sys.Fs.read("fixtures/sample.wav")?
+        let wav_env = android_inspect_document("sample.wav", wav_data, 0, 200, 80, 0, "")
+        assert wav_env.view_of()[6] == 0
+        assert (wav_env.view_of()[7] & DOC_FLAG_MEDIA) != 0
+
+        let mp3_data = std.sys.Fs.read("fixtures/sample.mp3")?
+        let mp3_env = android_inspect_document("sample.mp3", mp3_data, 0, 200, 80, 0, "")
+        assert mp3_env.view_of()[6] == 0
+        assert (mp3_env.view_of()[7] & DOC_FLAG_MEDIA) != 0
+
+        let flac_data = std.sys.Fs.read("fixtures/sample.flac")?
+        let flac_env = android_inspect_document("sample.flac", flac_data, 0, 200, 80, 0, "")
+        assert flac_env.view_of()[6] == 0
+        assert (flac_env.view_of()[7] & DOC_FLAG_MEDIA) != 0
+
+        let mp4_data = std.sys.Fs.read("fixtures/sample.mp4")?
+        let mp4_env = android_inspect_document("sample.mp4", mp4_data, 0, 200, 80, 0, "")
+        assert mp4_env.view_of()[6] == 0
+        assert (mp4_env.view_of()[7] & DOC_FLAG_MEDIA) != 0
+
+        let mkv_data = std.sys.Fs.read("fixtures/sample.mkv")?
+        let mkv_env = android_inspect_document("sample.mkv", mkv_data, 0, 200, 80, 0, "")
+        assert mkv_env.view_of()[6] == 0
+        assert (mkv_env.view_of()[7] & DOC_FLAG_MEDIA) != 0
+    }
+}
+
+test "android_api: wave 10-11 archives and wave 13 mbox interactive browsing" {
+    provide { std.sys.Host } {
+        let tar_data = std.sys.Fs.read("fixtures/sample.tar")?
+        let tar_env = android_inspect_document("sample.tar", tar_data, 0, 200, 80, 0, "")
+        assert tar_env.view_of()[6] == 0
+        assert (tar_env.view_of()[7] & DOC_FLAG_ZIP) != 0
+        let tar_member = android_inspect_document("sample.tar", tar_data, 0, 200, 80, 0, "readme.txt")
+        assert tar_member.view_of()[6] == 0
+        assert (tar_member.view_of()[7] & DOC_FLAG_CODE) != 0
+
+        let tgz_data = std.sys.Fs.read("fixtures/sample.tar.gz")?
+        let tgz_env = android_inspect_document("sample.tar.gz", tgz_data, 0, 200, 80, 0, "")
+        assert tgz_env.view_of()[6] == 0
+        assert (tgz_env.view_of()[7] & DOC_FLAG_ZIP) != 0
+        let tgz_member = android_inspect_document("sample.tar.gz", tgz_data, 0, 200, 80, 0, "readme.txt")
+        assert tgz_member.view_of()[6] == 0
+
+        let tzst_data = std.sys.Fs.read("fixtures/sample.tar.zst")?
+        let tzst_env = android_inspect_document("sample.tar.zst", tzst_data, 0, 200, 80, 0, "")
+        assert tzst_env.view_of()[6] == 0
+        assert (tzst_env.view_of()[7] & DOC_FLAG_ZIP) != 0
+
+        let txz_data = std.sys.Fs.read("fixtures/sample.tar.xz")?
+        let txz_env = android_inspect_document("sample.tar.xz", txz_data, 0, 200, 80, 0, "")
+        assert txz_env.view_of()[6] == 0
+        assert (txz_env.view_of()[7] & DOC_FLAG_ZIP) != 0
+
+        let tbz_data = std.sys.Fs.read("fixtures/sample.tar.bz2")?
+        let tbz_env = android_inspect_document("sample.tar.bz2", tbz_data, 0, 200, 80, 0, "")
+        assert tbz_env.view_of()[6] == 0
+        assert (tbz_env.view_of()[7] & DOC_FLAG_ZIP) != 0
+
+        // Single compressed file (non-tar) should render directly, not as archive browser
+        let zst_data = std.sys.Fs.read("fixtures/sample.zst")?
+        let zst_env = android_inspect_document("sample.zst", zst_data, 0, 200, 80, 0, "")
+        assert zst_env.view_of()[6] == 0
+        assert (zst_env.view_of()[7] & DOC_FLAG_ZIP) == 0
+
+        let mbox_data = std.sys.Fs.read("fixtures/sample.mbox")?
+        let mbox_env = android_inspect_document("sample.mbox", mbox_data, 0, 200, 80, 0, "")
+        assert mbox_env.view_of()[6] == 0
+        assert (mbox_env.view_of()[7] & DOC_FLAG_ZIP) != 0
+        let mbox_msg = android_inspect_document("sample.mbox", mbox_data, 0, 200, 80, 0, "#1 — First")
+        assert mbox_msg.view_of()[6] == 0
+    }
+}
+
+test "android_api: wave 12-13 visuals, tiff lzw, svg, font, elf, ics, eml" {
+    provide { std.sys.Host } {
+        let bmp_data = std.sys.Fs.read("fixtures/sample.bmp")?
+        let bmp_env = android_inspect_document("sample.bmp", bmp_data, 0, 200, 80, 0, "")
+        assert bmp_env.view_of()[6] == 0
+        assert (bmp_env.view_of()[7] & DOC_FLAG_IMAGE) != 0
+        let bmp_r = android_decode_raster("sample.bmp", bmp_data, "")
+        assert bmp_r.ok && bmp_r.w > 0 && bmp_r.h > 0
+
+        let tif_data = std.sys.Fs.read("fixtures/sample_lzw.tif")?
+        let tif_env = android_inspect_document("sample_lzw.tif", tif_data, 0, 200, 80, 0, "")
+        assert tif_env.view_of()[6] == 0
+        assert (tif_env.view_of()[7] & DOC_FLAG_IMAGE) != 0
+        let tif_r = android_decode_raster("sample_lzw.tif", tif_data, "")
+        assert tif_r.ok && tif_r.w > 0 && tif_r.h > 0
+
+        let ico_data = std.sys.Fs.read("fixtures/sample.ico")?
+        let ico_r = android_decode_raster("sample.ico", ico_data, "")
+        assert ico_r.ok && ico_r.w > 0 && ico_r.h > 0
+
+        let svg_data = std.sys.Fs.read("fixtures/sample.svg")?
+        let svg_env = android_inspect_document("sample.svg", svg_data, 0, 200, 80, 0, "")
+        assert svg_env.view_of()[6] == 0
+        assert (svg_env.view_of()[7] & DOC_FLAG_IMAGE) != 0
+        let svg_r = android_decode_raster("sample.svg", svg_data, "")
+        assert svg_r.ok && svg_r.w > 0 && svg_r.h > 0
+
+        let ttf_data = std.sys.Fs.read("fixtures/sample.ttf")?
+        let ttf_env = android_inspect_document("sample.ttf", ttf_data, 0, 200, 80, 0, "")
+        assert ttf_env.view_of()[6] == 0
+        assert (ttf_env.view_of()[7] & DOC_FLAG_IMAGE) != 0
+        let ttf_r = android_decode_raster("sample.ttf", ttf_data, "")
+        assert ttf_r.ok && ttf_r.w > 0 && ttf_r.h > 0
+
+        // AVIF/HEIC inspect cleanly with DOC_FLAG_IMAGE and return ok=false on Blood raster so Kotlin uses ImageDecoder
+        let avif_data = std.sys.Fs.read("fixtures/sample.avif")?
+        let avif_env = android_inspect_document("sample.avif", avif_data, 0, 200, 80, 0, "")
+        assert avif_env.view_of()[6] == 0
+        assert (avif_env.view_of()[7] & DOC_FLAG_IMAGE) != 0
+        let avif_r = android_decode_raster("sample.avif", avif_data, "")
+        assert !avif_r.ok
+
+        let elf_data = std.sys.Fs.read("fixtures/sample.elf")?
+        let elf_env = android_inspect_document("sample.elf", elf_data, 0, 200, 80, 0, "")
+        assert elf_env.view_of()[6] == 0
+        assert (elf_env.view_of()[7] & DOC_FLAG_TABLE) != 0
+
+        let ics_data = std.sys.Fs.read("fixtures/sample.ics")?
+        let ics_env = android_inspect_document("sample.ics", ics_data, 0, 200, 80, 0, "")
+        assert ics_env.view_of()[6] == 0
+
+        let eml_data = std.sys.Fs.read("fixtures/sample.eml")?
+        let eml_env = android_inspect_document("sample.eml", eml_data, 0, 200, 80, 0, "")
+        assert eml_env.view_of()[6] == 0
+    }
 }

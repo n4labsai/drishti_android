@@ -9,7 +9,17 @@ pub fn detect(path: str, prefix: [u8], is_dir: bool) -> Kind {
     if magic is .Some(k) {
         return refine_container(path, prefix, k)
     }
-    let ext = kind_from_ext(extension_lower(path))
+    let ext_name = extension_lower(path)
+    if ext_name == "cfg" || ext_name == "conf" {
+        if looks_ini_prefix(prefix) {
+            return .Ini
+        }
+    }
+    let base = file_name(path)
+    if base == ".gitconfig" || base == ".editorconfig" || base == "gitconfig" {
+        return .Ini
+    }
+    let ext = kind_from_ext(ext_name)
     if ext is .Some(k) {
         return k
     }
@@ -37,8 +47,41 @@ priv fn magic_kind(prefix: [u8]) -> Option<Kind> {
     if starts_with_bytes(prefix, b"RIFF") && bytes_eq_at(prefix, 8, b"WEBP") {
         return .Some(.Webp)
     }
+    if looks_bmp(prefix) {
+        return .Some(.Bmp)
+    }
+    if looks_tiff(prefix) {
+        return .Some(.Tiff)
+    }
+    if looks_ico(prefix) {
+        return .Some(.Ico)
+    }
+    if looks_font_magic(prefix) {
+        return .Some(.Font)
+    }
+    if looks_elf_magic(prefix) {
+        return .Some(.Elf)
+    }
     if starts_with_bytes(prefix, b"%PDF") {
         return .Some(.Pdf)
+    }
+    if starts_with_bytes(prefix, b"SQLite format 3\0") {
+        return .Some(.Sqlite)
+    }
+    if starts_with_bytes(prefix, b"PAR1") {
+        return .Some(.Parquet)
+    }
+    if starts_with_bytes(prefix, b"ARROW1") || starts_with_bytes(prefix, b"FEA1") {
+        return .Some(.Arrow)
+    }
+    if looks_arrow_stream(prefix) {
+        return .Some(.Arrow)
+    }
+    if starts_with_bytes(prefix, b"Obj\x01") {
+        return .Some(.Avro)
+    }
+    if starts_with_bytes(prefix, b"RF64") && bytes_eq_at(prefix, 8, b"WAVE") {
+        return .Some(.Wav)
     }
     if looks_rtf(prefix) {
         return .Some(.Rtf)
@@ -46,25 +89,128 @@ priv fn magic_kind(prefix: [u8]) -> Option<Kind> {
     if starts_with_bytes(prefix, b"PK\x03\x04") || starts_with_bytes(prefix, b"PK\x05\x06") || starts_with_bytes(prefix, b"PK\x07\x08") {
         return .Some(.Zip)
     }
-    if starts_with_bytes(prefix, b"ID3") || starts_with_bytes(prefix, b"fLaC") || starts_with_bytes(prefix, b"OggS") {
-        return .Some(.Audio)
+    if starts_with_bytes(prefix, b"7z\xbc\xaf\x27\x1c") {
+        return .Some(.SevenZ)
+    }
+    if starts_with_bytes(prefix, b"Rar!\x1a\x07\x01\x00") || starts_with_bytes(prefix, b"Rar!\x1a\x07\x00") {
+        return .Some(.Rar)
+    }
+    if starts_with_bytes(prefix, b"\xfd7zXZ\x00") {
+        return .Some(.Xz)
+    }
+    if looks_bz2(prefix) {
+        return .Some(.Bz2)
+    }
+    if starts_with_bytes(prefix, b"\x1f\x8b") {
+        return .Some(.Gzip)
+    }
+    if starts_with_bytes(prefix, b"\x28\xb5\x2f\xfd") || looks_zstd_skippable(prefix) {
+        return .Some(.Zstd)
+    }
+    if looks_tar_magic(prefix) {
+        return .Some(.Tar)
+    }
+    if looks_id3_magic(prefix) {
+        if looks_adts_prefix(prefix) {
+            return .Some(.Aac)
+        }
+        return .Some(.Mp3)
+    }
+    if looks_adts_prefix(prefix) {
+        return .Some(.Aac)
+    }
+    if looks_mpeg_frame(prefix) {
+        return .Some(.Mp3)
+    }
+    if starts_with_bytes(prefix, b"fLaC") {
+        return .Some(.Flac)
+    }
+    if starts_with_bytes(prefix, b"OggS") {
+        return .Some(ogg_kind_from_prefix(prefix))
     }
     if starts_with_bytes(prefix, b"RIFF") && bytes_eq_at(prefix, 8, b"WAVE") {
-        return .Some(.Audio)
+        return .Some(.Wav)
     }
-    if bytes_eq_at(prefix, 4, b"ftyp") {
-        if bytes_eq_at(prefix, 8, b"M4A ") || bytes_eq_at(prefix, 8, b"M4B ") || bytes_eq_at(prefix, 8, b"M4P ") || bytes_eq_at(prefix, 8, b"M4R ") || bytes_eq_at(prefix, 8, b"f4a ") || bytes_eq_at(prefix, 8, b"f4b ") {
-            return .Some(.Audio)
-        }
-        if bytes_eq_at(prefix, 8, b"avif") || bytes_eq_at(prefix, 8, b"avis") || bytes_eq_at(prefix, 8, b"heic") || bytes_eq_at(prefix, 8, b"heix") || bytes_eq_at(prefix, 8, b"mif1") || bytes_eq_at(prefix, 8, b"msf1") {
-            return .None
-        }
-        return .Some(.Video)
+    if prefix.len() >= 8 && prefix[0] < 0x20 && bytes_eq_at(prefix, 4, b"ftyp") {
+        return .Some(ftyp_kind(prefix))
+    }
+    if looks_qt_atom(prefix) {
+        return .Some(.Mov)
+    }
+    if starts_with_bytes(prefix, b"\x1a\x45\xdf\xa3") {
+        return .Some(ebml_kind_from_prefix(path_doctype_fallback(prefix), prefix))
     }
     if starts_with_bytes(prefix, b"RIFF") && bytes_eq_at(prefix, 8, b"AVI ") {
-        return .Some(.Video)
+        return .Some(.Avi)
     }
     .None
+}
+
+priv fn path_doctype_fallback(prefix: [u8]) -> str {
+    mkv_sniff_doctype(prefix)
+}
+
+priv fn ebml_kind_from_prefix(doctype: str, prefix: [u8]) -> Kind {
+    if doctype == "webm" {
+        return .Webm
+    }
+    if doctype == "matroska" {
+        return .Mkv
+    }
+    let _ = prefix
+    .Mkv
+}
+
+priv fn ftyp_kind(prefix: [u8]) -> Kind {
+    if prefix.len() < 12 {
+        return .Mp4
+    }
+    if bytes_eq_at(prefix, 8, b"M4A ") || bytes_eq_at(prefix, 8, b"M4B ") || bytes_eq_at(prefix, 8, b"M4P ") || bytes_eq_at(prefix, 8, b"F4A ") || bytes_eq_at(prefix, 8, b"F4B ") {
+        return .M4a
+    }
+    if bytes_eq_at(prefix, 8, b"avif") || bytes_eq_at(prefix, 8, b"avis") {
+        return .Avif
+    }
+    if bytes_eq_at(prefix, 8, b"heic") || bytes_eq_at(prefix, 8, b"heix") || bytes_eq_at(prefix, 8, b"hevc") || bytes_eq_at(prefix, 8, b"hevx") || bytes_eq_at(prefix, 8, b"mif1") || bytes_eq_at(prefix, 8, b"msf1") || bytes_eq_at(prefix, 8, b"miaf") {
+        return .Heic
+    }
+    if bytes_eq_at(prefix, 8, b"qt  ") {
+        return .Mov
+    }
+    .Mp4
+}
+
+priv fn looks_qt_atom(prefix: [u8]) -> bool {
+    if prefix.len() < 8 || prefix[0] >= 0x20 {
+        return false
+    }
+    bytes_eq_at(prefix, 4, b"moov") || bytes_eq_at(prefix, 4, b"mdat") || bytes_eq_at(prefix, 4, b"wide") || bytes_eq_at(prefix, 4, b"free") || bytes_eq_at(prefix, 4, b"skip") || bytes_eq_at(prefix, 4, b"pnot")
+}
+
+priv fn looks_arrow_stream(prefix: [u8]) -> bool {
+    if prefix.len() < 8 {
+        return false
+    }
+    if prefix[0] != 0xff || prefix[1] != 0xff || prefix[2] != 0xff || prefix[3] != 0xff {
+        return false
+    }
+    let meta_len = prefix[4].to_u64() | (prefix[5].to_u64() << 8) | (prefix[6].to_u64() << 16) | (prefix[7].to_u64() << 24)
+    meta_len > 0 && meta_len <= 16_777_216
+}
+
+priv fn looks_bz2(prefix: [u8]) -> bool {
+    prefix.len() >= 4 && starts_with_bytes(prefix, b"BZh") && prefix[3] >= '1' && prefix[3] <= '9'
+}
+
+priv fn looks_id3_magic(prefix: [u8]) -> bool {
+    if prefix.len() < 4 || !starts_with_bytes(prefix, b"ID3") {
+        return false
+    }
+    let ver = prefix[3]
+    if ver >= 2 && ver <= 4 {
+        return true
+    }
+    ver == '.' && prefix.len() >= 7 && prefix[4] == '.' && prefix[5] == '.' && prefix[6] == '.'
 }
 
 priv fn refine_container(path: str, prefix: [u8], kind: Kind) -> Kind {
@@ -102,6 +248,49 @@ priv fn refine_container(path: str, prefix: [u8], kind: Kind) -> Kind {
             return .Xlsx
         }
         return .Zip
+    }
+    if kind is .Mp4 || kind is .Mov || kind is .M4a || kind is .Avif || kind is .Heic {
+        return refine_bmff(path, kind)
+    }
+    if kind is .Mkv || kind is .Webm {
+        return refine_ebml(path, kind)
+    }
+    kind
+}
+
+priv fn refine_ebml(path: str, kind: Kind) -> Kind {
+    let ext = extension_lower(path)
+    if ext == "webm" || ext == "weba" {
+        return .Webm
+    }
+    if ext == "mkv" || ext == "mka" || ext == "mk3d" {
+        if kind is .Webm {
+            return .Webm
+        }
+        return .Mkv
+    }
+    kind
+}
+
+priv fn refine_bmff(path: str, kind: Kind) -> Kind {
+    let ext = extension_lower(path)
+    if ext == "m4a" || ext == "m4b" {
+        return .M4a
+    }
+    if ext == "mov" {
+        return .Mov
+    }
+    if ext == "mp4" || ext == "m4v" {
+        if kind is .M4a {
+            return .M4a
+        }
+        return .Mp4
+    }
+    if ext == "avif" || ext == "avs" {
+        return .Avif
+    }
+    if ext == "heic" || ext == "heif" || ext == "hif" {
+        return .Heic
     }
     kind
 }
@@ -159,8 +348,23 @@ priv fn looks_ooxml_xlsx(prefix: [u8]) -> bool {
 
 priv fn sniff_text_kind(prefix: [u8]) -> Option<Kind> {
     let i = skip_text_lead(prefix)
+    if looks_svg_at(prefix, i) {
+        return .Some(.Svg)
+    }
     if looks_xml_decl(prefix, i) {
+        if prefix_has(prefix, "<svg") || prefix_has(prefix, "<SVG") {
+            return .Some(.Svg)
+        }
         return .Some(.Xml)
+    }
+    if looks_ics_prefix(prefix) {
+        return .Some(.Ics)
+    }
+    if looks_mbox_prefix(prefix) {
+        return .Some(.Mbox)
+    }
+    if looks_eml_prefix(prefix) {
+        return .Some(.Eml)
     }
     if looks_yaml_doc(prefix, i) {
         return .Some(.Yaml)
@@ -200,6 +404,54 @@ priv fn looks_yaml_doc(prefix: [u8], i: u64) -> bool {
     b == '\n' || b == '\r' || b == ' ' || b == '\t'
 }
 
+priv fn looks_ini_prefix(prefix: [u8]) -> bool {
+    let src = lossy(prefix)
+    let lines = src.lines()
+    let hits: u64 = 0
+    for line in lines {
+        let t = line.trim()
+        if t.is_empty() {
+            continue
+        }
+        let b = t.byte(0)
+        if b == ';' || b == '#' {
+            continue
+        }
+        if b == '[' {
+            return true
+        }
+        if t.contains("=") || ini_colon_pair(t) {
+            hits += 1
+            if hits >= 1 {
+                return true
+            }
+        }
+        if hits == 0 && !t.contains("=") {
+            return false
+        }
+    }
+    hits > 0
+}
+
+priv fn ini_colon_pair(line: str) -> bool {
+    let i: u64 = 0
+    while i < line.len() {
+        let b = line.byte(i)
+        if b == ':' {
+            return i > 0
+        }
+        if b == ' ' || b == '\t' {
+            i += 1
+            continue
+        }
+        if b == '=' {
+            return false
+        }
+        i += 1
+    }
+    false
+}
+
 priv fn kind_from_ext(ext: str) -> Option<Kind> {
     match ext {
         "txt" => .Some(.Text),
@@ -216,6 +468,18 @@ priv fn kind_from_ext(ext: str) -> Option<Kind> {
         "go" => .Some(.Text),
         "java" => .Some(.Text),
         "toml" => .Some(.Toml),
+        "ini" => .Some(.Ini),
+        "desktop" => .Some(.Ini),
+        "editorconfig" => .Some(.Ini),
+        "gitconfig" => .Some(.Ini),
+        "sqlite" => .Some(.Sqlite),
+        "sqlite3" => .Some(.Sqlite),
+        "db" => .Some(.Sqlite),
+        "parquet" => .Some(.Parquet),
+        "arrow" => .Some(.Arrow),
+        "arrows" => .Some(.Arrow),
+        "feather" => .Some(.Arrow),
+        "avro" => .Some(.Avro),
         "yaml" => .Some(.Yaml),
         "yml" => .Some(.Yaml),
         "xml" => .Some(.Xml),
@@ -241,7 +505,31 @@ priv fn kind_from_ext(ext: str) -> Option<Kind> {
         "jpeg" => .Some(.Jpeg),
         "gif" => .Some(.Gif),
         "webp" => .Some(.Webp),
+        "svg" => .Some(.Svg),
+        "bmp" => .Some(.Bmp),
+        "dib" => .Some(.Bmp),
+        "tif" => .Some(.Tiff),
+        "tiff" => .Some(.Tiff),
+        "ico" => .Some(.Ico),
+        "cur" => .Some(.Ico),
+        "avif" => .Some(.Avif),
+        "heic" => .Some(.Heic),
+        "heif" => .Some(.Heic),
+        "hif" => .Some(.Heic),
         "zip" => .Some(.Zip),
+        "tar" => .Some(.Tar),
+        "gz" => .Some(.Gzip),
+        "tgz" => .Some(.Gzip),
+        "taz" => .Some(.Gzip),
+        "zst" => .Some(.Zstd),
+        "tzst" => .Some(.Zstd),
+        "7z" => .Some(.SevenZ),
+        "rar" => .Some(.Rar),
+        "xz" => .Some(.Xz),
+        "txz" => .Some(.Xz),
+        "bz2" => .Some(.Bz2),
+        "tbz2" => .Some(.Bz2),
+        "tbz" => .Some(.Bz2),
         "pdf" => .Some(.Pdf),
         "pptx" => .Some(.Pptx),
         "docx" => .Some(.Docx),
@@ -250,17 +538,35 @@ priv fn kind_from_ext(ext: str) -> Option<Kind> {
         "ods" => .Some(.Ods),
         "odp" => .Some(.Odp),
         "epub" => .Some(.Epub),
-        "mp3" => .Some(.Audio),
-        "wav" => .Some(.Audio),
-        "flac" => .Some(.Audio),
-        "ogg" => .Some(.Audio),
-        "m4a" => .Some(.Audio),
-        "aac" => .Some(.Audio),
-        "mp4" => .Some(.Video),
-        "webm" => .Some(.Video),
-        "mkv" => .Some(.Video),
-        "mov" => .Some(.Video),
-        "avi" => .Some(.Video),
+        "mp3" => .Some(.Mp3),
+        "wav" => .Some(.Wav),
+        "flac" => .Some(.Flac),
+        "ogg" => .Some(.Ogg),
+        "oga" => .Some(.Ogg),
+        "opus" => .Some(.Opus),
+        "m4a" => .Some(.M4a),
+        "m4b" => .Some(.M4a),
+        "aac" => .Some(.Aac),
+        "mp4" => .Some(.Mp4),
+        "m4v" => .Some(.Mp4),
+        "webm" => .Some(.Webm),
+        "weba" => .Some(.Webm),
+        "mkv" => .Some(.Mkv),
+        "mka" => .Some(.Mkv),
+        "mk3d" => .Some(.Mkv),
+        "mov" => .Some(.Mov),
+        "avi" => .Some(.Avi),
+        "ttf" => .Some(.Font),
+        "otf" => .Some(.Font),
+        "ttc" => .Some(.Font),
+        "woff" => .Some(.Font),
+        "woff2" => .Some(.Font),
+        "elf" => .Some(.Elf),
+        "so" => .Some(.Elf),
+        "ics" => .Some(.Ics),
+        "ical" => .Some(.Ics),
+        "eml" => .Some(.Eml),
+        "mbox" => .Some(.Mbox),
         _ => .None,
     }
 }
@@ -280,4 +586,60 @@ pub fn lang_for_path(path: str) -> str {
         "sql" => "sql",
         _ => "plain",
     }
+}
+
+priv fn looks_tar_magic(prefix: [u8]) -> bool {
+    bytes_eq_at(prefix, 257, b"ustar")
+}
+
+priv fn looks_bmp(prefix: [u8]) -> bool {
+    if prefix.len() < 4 || prefix[0] != 'B' || prefix[1] != 'M' {
+        return false
+    }
+    if prefix.len() >= 14 {
+        let reserved_zero = prefix[6] == 0 && prefix[7] == 0 && prefix[8] == 0 && prefix[9] == 0
+        let off = prefix[10].to_u64() | (prefix[11].to_u64() << 8) | (prefix[12].to_u64() << 16) | (prefix[13].to_u64() << 24)
+        return reserved_zero && off >= 14 && off <= 67_108_864
+    }
+    let a = prefix[2]
+    let b = prefix[3]
+    let a_text = a >= 32 && a < 127
+    let b_text = b >= 32 && b < 127
+    !(a_text && b_text)
+}
+
+priv fn looks_tiff(prefix: [u8]) -> bool {
+    if prefix.len() < 4 {
+        return false
+    }
+    if prefix[0] == 'I' && prefix[1] == 'I' && ((prefix[2] == 42 && prefix[3] == 0) || (prefix[2] == 43 && prefix[3] == 0)) {
+        return true
+    }
+    prefix[0] == 'M' && prefix[1] == 'M' && ((prefix[2] == 0 && prefix[3] == 42) || (prefix[2] == 0 && prefix[3] == 43))
+}
+
+priv fn looks_ico(prefix: [u8]) -> bool {
+    if prefix.len() < 6 {
+        return false
+    }
+    if prefix[0] != 0 || prefix[1] != 0 {
+        return false
+    }
+    let kind = prefix[2].to_u64() | (prefix[3].to_u64() << 8)
+    let count = prefix[4].to_u64() | (prefix[5].to_u64() << 8)
+    (kind == 1 || kind == 2) && count >= 1 && count <= 256
+}
+
+priv fn looks_svg_at(prefix: [u8], i: u64) -> bool {
+    if i + 4 > prefix.len() {
+        return false
+    }
+    prefix[i] == '<' && (prefix[i + 1] == 's' || prefix[i + 1] == 'S') && (prefix[i + 2] == 'v' || prefix[i + 2] == 'V') && (prefix[i + 3] == 'g' || prefix[i + 3] == 'G')
+}
+
+priv fn looks_zstd_skippable(prefix: [u8]) -> bool {
+    if prefix.len() < 4 {
+        return false
+    }
+    prefix[0] == 0x50 && prefix[1] == 0x2a && prefix[2] == 0x4d && (prefix[3] & 0xf0) == 0x10
 }

@@ -387,7 +387,37 @@ fun DrishtiApp(
                         }
                     }
 
-                    // Multi-part Pill Strip (Sheets, Pages, Slides, Chapters)
+                    // Visual Mode Pill Strip (Preview | Details) for hybrid formats (BMP, TIFF, ICO, WebP, SVG, AVIF, HEIC, Font)
+                    val activeDoc = state.activeDocument
+                    val hasHybridVisual = activeDoc != null &&
+                        activeDoc.ok &&
+                        activeDoc.isImage &&
+                        state.activeImage != null &&
+                        activeDoc.lines.isNotEmpty()
+                    if (hasHybridVisual) {
+                        val isFont = activeDoc?.kindLabel == "font"
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(DrishtiColors.Side)
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            HtmlModePill(
+                                label = if (isFont) "Specimen" else "Preview",
+                                selected = state.visualViewMode == VisualViewMode.PREVIEW,
+                                onClick = { viewModel.setVisualViewMode(VisualViewMode.PREVIEW) }
+                            )
+                            HtmlModePill(
+                                label = if (isFont) "Metadata" else "Details",
+                                selected = state.visualViewMode == VisualViewMode.DETAILS,
+                                onClick = { viewModel.setVisualViewMode(VisualViewMode.DETAILS) }
+                            )
+                        }
+                    }
+
+                    // Multi-part Pill Strip (Sheets, Pages, Slides, Chapters, SQLite Tables)
                     val parts = state.activeDocument?.parts.orEmpty()
                     if (parts.size > 1) {
                         val activePart = state.activeDocument?.activePart ?: 0
@@ -480,10 +510,26 @@ fun DrishtiApp(
                     val doc = state.activeDocument
                     val img = state.activeImage
                     val html = state.activeHtmlContent
+                    val media = state.activeMedia
                     when {
-                        doc != null && doc.isImage && doc.ok && img != null -> {
+                        doc != null && doc.isImage && doc.ok && img != null &&
+                            (doc.lines.isEmpty() || state.visualViewMode == VisualViewMode.PREVIEW) -> {
                             ImageViewerPane(
                                 decoded = img,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        doc != null && doc.isMedia && doc.ok -> {
+                            if (media != null) {
+                                MediaPlayerPane(media = media)
+                            }
+                            DocumentContentView(
+                                doc = doc,
+                                wrapLines = state.effectiveWrapLines,
+                                searchQuery = state.searchQuery,
+                                showAll = state.showAll,
+                                onOpenZipEntry = viewModel::openZipEntry,
+                                onLoadAll = viewModel::toggleShowAll,
                                 modifier = Modifier.weight(1f)
                             )
                         }

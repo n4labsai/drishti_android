@@ -143,7 +143,8 @@ class DrishtiBinaryDecoderTest {
     fun parsesDetectPairs() {
         assertEquals("audio" to "AUD", DrishtiBinaryDecoder.parseDetectResult("audio\nAUD"))
         assertEquals("text" to "PY", DrishtiBinaryDecoder.parseDetectResult("text\nPY"))
-        assertEquals("binary" to "BIN", DrishtiBinaryDecoder.parseDetectResult(""))
+        assertEquals("sqlite" to "SQLI", DrishtiBinaryDecoder.parseDetectResult("sqlite\nSQLI"))
+        assertEquals("binary" to "HEX", DrishtiBinaryDecoder.parseDetectResult(""))
     }
 
     @Test
@@ -190,21 +191,80 @@ class DrishtiBinaryDecoderTest {
     }
 
     @Test
+    fun decodesWave5To13MediaHybridVisualAndSqliteEnvelopes() {
+        val mp4 = DrishtiBinaryDecoder.decodeEnvelope(
+            buildTestEnvelope(
+                flags = 128, // DOC_FLAG_MEDIA
+                kind = "mp4",
+                badge = "MP4",
+                subtitle = "1920x1080 · 0:04",
+                lines = listOf(StyledLine(listOf(StyledSpan(0xD4D4D4, "codec: avc1"))))
+            )
+        )
+        assertTrue(mp4.ok)
+        assertTrue(mp4.isMedia)
+        assertFalse(mp4.isImage)
+        assertEquals("MP4", mp4.badge)
+
+        val svg = DrishtiBinaryDecoder.decodeEnvelope(
+            buildTestEnvelope(
+                flags = 1, // DOC_FLAG_IMAGE + non-empty metadata lines
+                imageW = 256,
+                imageH = 256,
+                channels = 4,
+                hasAlpha = true,
+                kind = "svg",
+                badge = "SVG",
+                subtitle = "256x256 · 1 KiB",
+                lines = listOf(StyledLine(listOf(StyledSpan(0xD4D4D4, "format: SVG"))))
+            )
+        )
+        assertTrue(svg.ok)
+        assertTrue(svg.isImage)
+        assertTrue(svg.lines.isNotEmpty())
+
+        val sqlite = DrishtiBinaryDecoder.decodeEnvelope(
+            buildTestEnvelope(
+                flags = 4, // DOC_FLAG_TABLE
+                activePart = 1,
+                kind = "sqlite",
+                badge = "SQLI",
+                parts = listOf("All", "users", "events"),
+                lines = listOf(StyledLine(listOf(StyledSpan(0xD4D4D4, "table users"))))
+            )
+        )
+        assertTrue(sqlite.ok)
+        assertTrue(sqlite.isTable)
+        assertEquals(listOf("All", "users", "events"), sqlite.parts)
+        assertEquals(1, sqlite.activePart)
+    }
+
+    @Test
     fun selectsResponsiveWrapDefaultsByFormat() {
         val mdDoc = DrishtiBinaryDecoder.decodeEnvelope(buildTestEnvelope(kind = "markdown", badge = "MD"))
         val docxDoc = DrishtiBinaryDecoder.decodeEnvelope(buildTestEnvelope(kind = "docx", badge = "DOC"))
+        val emlDoc = DrishtiBinaryDecoder.decodeEnvelope(buildTestEnvelope(kind = "eml", badge = "EML"))
+        val icsDoc = DrishtiBinaryDecoder.decodeEnvelope(buildTestEnvelope(kind = "ics", badge = "ICS"))
+        val iniDoc = DrishtiBinaryDecoder.decodeEnvelope(buildTestEnvelope(kind = "ini", badge = "INI"))
         val txtDoc = DrishtiBinaryDecoder.decodeEnvelope(buildTestEnvelope(kind = "text", badge = "TXT", flags = 2))
         val pyDoc = DrishtiBinaryDecoder.decodeEnvelope(buildTestEnvelope(kind = "text", badge = "PY", flags = 2))
         val htmlDoc = DrishtiBinaryDecoder.decodeEnvelope(buildTestEnvelope(kind = "text", badge = "HTML", flags = 2 or 64))
         val xlsxDoc = DrishtiBinaryDecoder.decodeEnvelope(buildTestEnvelope(kind = "xlsx", badge = "XLS", flags = 4))
+        val parqDoc = DrishtiBinaryDecoder.decodeEnvelope(buildTestEnvelope(kind = "parquet", badge = "PARQ", flags = 4))
+        val elfDoc = DrishtiBinaryDecoder.decodeEnvelope(buildTestEnvelope(kind = "elf", badge = "ELF", flags = 4))
 
         assertTrue(DrishtiBinaryDecoder.defaultWrapFor(mdDoc))
         assertTrue(DrishtiBinaryDecoder.defaultWrapFor(docxDoc))
+        assertTrue(DrishtiBinaryDecoder.defaultWrapFor(emlDoc))
+        assertTrue(DrishtiBinaryDecoder.defaultWrapFor(icsDoc))
+        assertTrue(DrishtiBinaryDecoder.defaultWrapFor(iniDoc))
         assertTrue(DrishtiBinaryDecoder.defaultWrapFor(txtDoc))
         assertTrue(DrishtiBinaryDecoder.defaultWrapFor(htmlDoc))
         assertTrue(htmlDoc.isHtml)
         assertFalse(DrishtiBinaryDecoder.defaultWrapFor(pyDoc))
         assertFalse(DrishtiBinaryDecoder.defaultWrapFor(xlsxDoc))
+        assertFalse(DrishtiBinaryDecoder.defaultWrapFor(parqDoc))
+        assertFalse(DrishtiBinaryDecoder.defaultWrapFor(elfDoc))
     }
 
     @Test

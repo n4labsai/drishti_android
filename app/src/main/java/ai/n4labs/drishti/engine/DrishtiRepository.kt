@@ -2,14 +2,20 @@ package ai.n4labs.drishti.engine
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.InputStream
 import java.nio.ByteBuffer
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 data class LoadedDocument(
     val source: FileSource,
@@ -17,6 +23,7 @@ data class LoadedDocument(
     val view: DocumentView,
     val image: DecodedImage?,
     val htmlContent: String? = null,
+    val mediaPreview: MediaPreview? = null,
     val rssBytes: Long
 )
 
@@ -25,15 +32,22 @@ class DrishtiRepository(private val context: Context) {
     companion object {
         private const val MAX_LOAD_BYTES = 64 * 1024 * 1024
         private const val LARGE_TEXT_PREVIEW_BYTES = 512 * 1024
+        private const val LARGE_MEDIA_HEADER_BYTES = 2 * 1024 * 1024
         private const val PREFIX_SNIFF_BYTES = 512
         private const val MAX_IMAGE_DIM = 2048
+        private const val STORYBOARD_FRAMES = 4
+        private const val STORYBOARD_W = 320
+        private const val STORYBOARD_H = 180
         private const val PREFS_NAME = "drishti_recents"
         private const val KEY_RECENTS = "items_v1"
         private const val MAX_RECENTS = 20
+
+        private val VIDEO_KINDS = setOf("mp4", "mov", "mkv", "webm", "avi", "video")
+        private val AUDIO_KINDS = setOf("wav", "mp3", "flac", "ogg", "opus", "m4a", "aac", "audio")
     }
 
     suspend fun engineVersion(): String = withContext(Dispatchers.Default) {
-        runCatching { DrishtiNative.version() }.getOrDefault("0.1.0-android")
+        runCatching { DrishtiNative.version() }.getOrDefault("0.2.0-android")
     }
 
     suspend fun currentRssBytes(): Long = withContext(Dispatchers.Default) {
@@ -198,8 +212,20 @@ class DrishtiRepository(private val context: Context) {
                     width = meta[0],
                     height = meta[1],
                     origWidth = meta[2],
-                    origHeight = meta[3]
+                    origHeight = meta[3],
+                    decoderLabel = "Blood"
                 )
+            } else {
+                // Native Android ImageDecoder fallback (API 28+) for AVIF, HEIC, animated WebP,
+                // or JPEG-compressed TIFFs — no ffmpeg needed.
+                val payloadBytes = if (entryPath.isEmpty()) {
+                    rawBytes
+                } else {
+                    DrishtiNative.extractZipEntry(source.displayName, rawBytes, entryPath)
+                }
+                if (payloadBytes != null && payloadBytes.isNotEmpty()) {
+                    decodedImage = decodeWithAndroidImageDecoder(payloadBytes)
+                }
             }
         }
 
@@ -215,9 +241,146 @@ class DrishtiRepository(private val context: Context) {
             }
         }
 
+        var mediaPreview: MediaPreview? = null
+        if (view.ok && view.isMedia) {
+            mediaPreview = withContext(Dispatchers.IO) {
+                extractMediaPreview(source, rawBytes, view.kindLabel, entryPath)
+            }
+        }
+
         val rss = DrishtiNative.processRssBytes()
-        LoadedDocument(source, rawBytes, view, decodedImage, htmlContent, rss)
+        LoadedDocument(source, rawBytes, view, decodedImage, htmlContent, mediaPreview, rss)
     }
+
+    private fun decodeWithAndroidImageDecoder(bytes: ByteArray): DecodedImage? = runCatching {
+        var origW = 0
+        var origH = 0
+        val src = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
+        val bmp = ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            origW = info.size.width
+            origH = info.size.height
+            if (origW > MAX_IMAGE_DIM || origH > MAX_IMAGE_DIM) {
+                val scale = MAX_IMAGE_DIM.toFloat() / max(origW, origH).toFloat()
+                val dstW = (origW * scale).roundToInt().coerceAtLeast(1)
+                val dstH = (origH * scale).roundToInt().coerceAtLeast(1)
+                decoder.setTargetSize(dstW, dstH)
+            }
+        }
+        DecodedImage(
+            bitmap = bmp,
+            width = bmp.width,
+            height = bmp.height,
+            origWidth = if (origW > 0) origW else bmp.width,
+            origHeight = if (origH > 0) origH else bmp.height,
+            decoderLabel = "Android ImageDecoder"
+        )
+    }.getOrNull()
+
+    private fun extractMediaPreview(
+        source: FileSource,
+        rawBytes: ByteArray,
+        kindLabel: String,
+        entryPath: String
+    ): MediaPreview {
+        val isVideo = kindLabel.lowercase() in VIDEO_KINDS
+        var playbackUri: Uri? = null
+        var playbackFilePath: String? = null
+
+        if (entryPath.isEmpty() && source is FileSource.UriSource) {
+            playbackUri = source.uri
+        } else {
+            val mediaBytes = if (entryPath.isEmpty()) {
+                rawBytes
+            } else {
+                DrishtiNative.extractZipEntry(source.displayName, rawBytes, entryPath)
+            }
+            if (mediaBytes != null && mediaBytes.isNotEmpty()) {
+                val safeExt = kindLabel.lowercase().filter { it in 'a'..'z' || it in '0'..'9' }.ifEmpty { "bin" }
+                val cacheFile = File(context.cacheDir, "drishti_media_preview.$safeExt")
+                runCatching {
+                    cacheFile.writeBytes(mediaBytes)
+                    playbackFilePath = cacheFile.absolutePath
+                }
+            }
+        }
+
+        var durationMs = 0L
+        var coverArt: Bitmap? = null
+        val storyboard = ArrayList<Bitmap>(STORYBOARD_FRAMES)
+
+        val retriever = MediaMetadataRetriever()
+        try {
+            if (playbackUri != null) {
+                retriever.setDataSource(context, playbackUri)
+            } else if (playbackFilePath != null) {
+                retriever.setDataSource(playbackFilePath)
+            } else {
+                return MediaPreview(isVideo = isVideo)
+            }
+            durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()
+                ?.coerceAtLeast(0L)
+                ?: 0L
+
+            if (!isVideo) {
+                val pic = retriever.embeddedPicture
+                if (pic != null && pic.isNotEmpty()) {
+                    coverArt = decodeScaledBytes(pic, 256)
+                }
+            } else {
+                val durationUs = durationMs * 1000L
+                val timestampsUs = if (durationUs > 500_000L) {
+                    (0 until STORYBOARD_FRAMES).map { i ->
+                        ((i + 0.5) / STORYBOARD_FRAMES * durationUs).toLong()
+                    }
+                } else {
+                    listOf(0L)
+                }
+                for (ts in timestampsUs) {
+                    val frame = runCatching {
+                        retriever.getScaledFrameAtTime(
+                            ts,
+                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                            STORYBOARD_W,
+                            STORYBOARD_H
+                        )
+                    }.getOrNull()
+                    if (frame != null) {
+                        storyboard.add(frame)
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            // Synthetic or unsupported codecs still render Blood metadata cleanly.
+        } finally {
+            runCatching { retriever.release() }
+        }
+
+        return MediaPreview(
+            playbackUri = playbackUri,
+            playbackFilePath = playbackFilePath,
+            isVideo = isVideo,
+            durationMs = durationMs,
+            coverArt = coverArt,
+            storyboard = storyboard
+        )
+    }
+
+    private fun decodeScaledBytes(bytes: ByteArray, maxDim: Int): Bitmap? = runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val w = bounds.outWidth
+        val h = bounds.outHeight
+        if (w <= 0 || h <= 0) return@runCatching null
+        var sample = 1
+        while (w / sample > maxDim || h / sample > maxDim) {
+            sample *= 2
+        }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply {
+            inSampleSize = sample
+        })
+    }.getOrNull()
 
     fun loadRecents(): List<RecentItem> {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -249,17 +412,17 @@ class DrishtiRepository(private val context: Context) {
                 context.assets.open(source.assetPath).use { readCapped(it, MAX_LOAD_BYTES) }
             }
             is FileSource.UriSource -> {
-                // Sniff prefix first so huge text logs or unsupported media (>64 MiB) never OOM.
+                // Sniff prefix first so huge logs or multi-hundred-MiB media never OOM.
                 val prefix = readUriPrefix(source.uri, PREFIX_SNIFF_BYTES)
                 val (kind, _) = DrishtiBinaryDecoder.parseDetectResult(
                     DrishtiNative.detectBytes(source.displayName, prefix)
                 )
-                val limit = if (source.sizeBytes > MAX_LOAD_BYTES && kind == "text") {
-                    LARGE_TEXT_PREVIEW_BYTES
-                } else if (source.sizeBytes > MAX_LOAD_BYTES && (kind == "audio" || kind == "video" || kind == "binary")) {
-                    PREFIX_SNIFF_BYTES
-                } else {
-                    MAX_LOAD_BYTES
+                val lowerKind = kind.lowercase()
+                val limit = when {
+                    source.sizeBytes > MAX_LOAD_BYTES && lowerKind == "text" -> LARGE_TEXT_PREVIEW_BYTES
+                    source.sizeBytes > MAX_LOAD_BYTES &&
+                        (lowerKind in AUDIO_KINDS || lowerKind in VIDEO_KINDS || lowerKind == "binary") -> LARGE_MEDIA_HEADER_BYTES
+                    else -> MAX_LOAD_BYTES
                 }
                 context.contentResolver.openInputStream(source.uri)?.use { stream ->
                     readCapped(stream, limit)

@@ -1,9 +1,9 @@
 namespace drishti
 
 pub fn render_json_bytes(path: str, data: [u8], opts: Options, mut out: std.bytes.Bytes) fails { Error } {
-    let clean = strip_utf8_bom_slice(data)
+    let payload = json_strip_bom(data)
     let src = try {
-        std.text.from_utf8_slice(clean)?
+        std.text.from_utf8_slice(payload)?
     } catch {
         std.Malformed { .. } => fail .Malformed { path: path.clone(), detail: "json is not valid UTF-8" }
     }
@@ -14,169 +14,135 @@ pub fn render_json_bytes(path: str, data: [u8], opts: Options, mut out: std.byte
         let pretty = try {
             std.json.format_pretty(src)?
         } catch {
-            std.json.Bad { .. } => fail .Malformed { path: path.clone(), detail: "invalid json" }
+            std.json.Bad { expected, .. } => fail .Malformed { path: path.clone(), detail: json_bad_detail(expected) }
         }
-        let cap = line_budget(opts)
-        if cap == 0 {
-            out.push_str(pretty)
-            out.push_byte('\n')
-            return
-        }
-        let emitted: u64 = 0
-        for line in pretty.lines() {
-            if emitted >= cap {
-                out.push_str("... truncated at ")
-                let s = ""
-                s.push_u64(emitted)
-                out.push_str(s)
-                out.push_str(" lines (pass --all)\n")
-                return
-            }
-            out.push_str(line)
-            out.push_byte('\n')
-            emitted += 1
-        }
+        out.push_str(pretty)
+        out.push_byte('\n')
         return
     }
-    render_json_tree_opts(path, clean, opts, mut out)?
+    render_json_tree_budget(path, payload, opts, mut out)?
 }
 
-pub fn render_json_tree(path: str, data: [u8], mut out: std.bytes.Bytes) fails { Error } {
-    let opts = Options {
-        lines: 0,
-        all: true,
-        width: 80,
-        color: false,
-        sheet: "",
-        entry: "",
-        plain: false,
-        preview: false,
-        page: 0,
-        pages: "",
-        slide: 0,
-        notes: false,
-        chapter: 0,
-        depth: 0,
+priv fn render_json_tree(path: str, data: [u8], mut out: std.bytes.Bytes) fails { Error } {
+    render_json_tree_budget(path, json_strip_bom(data), Options { all: true, ..Options.defaults() }, mut out)?
+}
+
+priv fn render_json_tree_budget(path: str, data: [u8], opts: Options, mut out: std.bytes.Bytes) fails { Error } {
+    let cur = std.json.Cursor.new(data)
+    let cap = line_budget(opts)
+    let emitted: u64 = 0
+    let truncated = false
+    try {
+        write_json_value(cur, 0, cap, mut emitted, mut truncated, opts, mut out)?
+    } catch {
+        std.json.Bad { expected, .. } => fail .Malformed { path: path.clone(), detail: json_bad_detail(expected) }
     }
-    render_json_tree_opts(path, strip_utf8_bom_slice(data), opts, mut out)?
+    out.push_byte('\n')
+    if truncated {
+        out.push_str("... truncated at ")
+        out.push_str(push_u64_str(emitted))
+        out.push_str(" lines (pass --all)\n")
+    }
 }
 
-priv fn strip_utf8_bom_slice(data: [u8]) -> [u8] {
+priv fn json_strip_bom(data: [u8]) -> [u8] {
     if data.len() >= 3 && data[0] == 0xef && data[1] == 0xbb && data[2] == 0xbf {
-        data[3..data.len()]
+        data[3..]
     } else {
         data
     }
 }
 
-priv fn render_json_tree_opts(path: str, data: [u8], opts: Options, mut out: std.bytes.Bytes) fails { Error } {
-    let cur = std.json.Cursor.new(data)
-    let cap = line_budget(opts)
-    let emitted: u64 = 0
-    let truncated = false
-    let color = opts.color && !opts.plain
-    try {
-        write_json_value(cur, 0, color, cap, mut emitted, mut truncated, mut out)?
-    } catch {
-        std.json.Bad { .. } => fail .Malformed { path: path.clone(), detail: "invalid json" }
-    }
-    if truncated {
-        out.push_str("\n... truncated at ")
-        let s = ""
-        s.push_u64(emitted)
-        out.push_str(s)
-        out.push_str(" lines (pass --all)\n")
+priv fn json_bad_detail(expected: str) -> str {
+    if expected.contains("128") || expected.contains("nesting") {
+        "nesting deeper than 128 levels"
     } else {
-        out.push_byte('\n')
+        "invalid json"
     }
 }
 
-priv fn write_json_value(
-    c: std.json.Cursor,
-    indent: u64,
-    color: bool,
-    cap: u64,
-    mut emitted: u64,
-    mut truncated: bool,
-    mut out: std.bytes.Bytes
-) fails { std.json.Bad } {
-    if cap > 0 && emitted >= cap {
+priv fn write_json_value(c: std.json.Cursor, indent: u64, cap: u64, mut emitted: u64, mut truncated: bool, opts: Options, mut out: std.bytes.Bytes) fails { std.json.Bad } {
+    if truncated || (cap > 0 && emitted >= cap) {
         truncated = true
         return
     }
     let kind = c.kind()?
     match kind {
-        .Null => ansi(mut out, "33", "null", color),
+        .Null => {
+            out.push_str("null")
+            emitted += 1
+        },
         .Bool => {
             if c.as_bool()? {
-                ansi(mut out, "33", "true", color)
+                out.push_str("true")
             } else {
-                ansi(mut out, "33", "false", color)
+                out.push_str("false")
             }
+            emitted += 1
         },
         .Number => {
-            let num = lossy(c.raw()?)
-            ansi(mut out, "33", num, color)
+            out.push_bytes(c.raw()?)
+            emitted += 1
         },
         .Str => {
-            let quoted = "\""
-            quoted.push(c.as_str()?)
-            quoted.push("\"")
-            ansi(mut out, "32", quoted, color)
+            out.push_byte('"')
+            let text = c.as_str()?
+            out.push_str(preview_clip_json(text, opts))
+            out.push_byte('"')
+            emitted += 1
         },
         .Array => {
-            ansi(mut out, "37", "[", color)
-            out.push_byte('\n')
+            out.push_str("[\n")
             emitted += 1
             let walk = c
             while walk.next_elem()? is .Some(child) {
                 if cap > 0 && emitted >= cap {
                     truncated = true
-                    return
+                    break
                 }
                 write_indent(indent + 1, mut out)
-                write_json_value(child, indent + 1, color, cap, mut emitted, mut truncated, mut out)?
-                if truncated {
-                    return
-                }
+                write_json_value(child, indent + 1, cap, mut emitted, mut truncated, opts, mut out)?
                 out.push_byte('\n')
-                emitted += 1
-            }
-            if cap > 0 && emitted >= cap {
-                truncated = true
-                return
+                if truncated {
+                    break
+                }
             }
             write_indent(indent, mut out)
-            ansi(mut out, "37", "]", color)
+            out.push_byte(']')
         },
         .Object => {
-            ansi(mut out, "37", "{", color)
-            out.push_byte('\n')
+            out.push_str("{\n")
             emitted += 1
             let walk = c
             while walk.next_field()? is .Some(field) {
                 if cap > 0 && emitted >= cap {
                     truncated = true
-                    return
+                    break
                 }
                 write_indent(indent + 1, mut out)
-                ansi(mut out, "35", field.key_str()?, color)
-                ansi(mut out, "37", ": ", color)
-                write_json_value(field.value, indent + 1, color, cap, mut emitted, mut truncated, mut out)?
-                if truncated {
-                    return
-                }
+                out.push_str(field.key_str()?)
+                out.push_str(": ")
+                write_json_value(field.value, indent + 1, cap, mut emitted, mut truncated, opts, mut out)?
                 out.push_byte('\n')
-                emitted += 1
-            }
-            if cap > 0 && emitted >= cap {
-                truncated = true
-                return
+                if truncated {
+                    break
+                }
             }
             write_indent(indent, mut out)
-            ansi(mut out, "37", "}", color)
+            out.push_byte('}')
         },
     }
+}
+
+priv fn preview_clip_json(text: str, opts: Options) -> str {
+    if opts.all || text.len() <= PREVIEW_LINE_BYTES {
+        return text.clone()
+    }
+    let cut = text.floor_char_boundary(PREVIEW_LINE_BYTES)
+    let out = ""
+    out.push(text[0..cut])
+    out.push("...")
+    out
 }
 
 priv fn write_indent(n: u64, mut out: std.bytes.Bytes) {

@@ -1,7 +1,7 @@
 namespace drishti
 
 /// Render any supported path into `out`. Audio and video are detected and reported.
-pub fn render_path(path: str, opts: Options, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { Error } {
+pub fn render_path(path: str, opts: Options, mut out: std.bytes.Bytes) needs { std.sys.Fs, std.sys.Host } fails { Error } {
     let kind = detect_path(path)?
     if kind is .Directory {
         render_dir(path, opts, mut out)?
@@ -11,12 +11,112 @@ pub fn render_path(path: str, opts: Options, mut out: std.bytes.Bytes) needs { s
         render_text_path(path, opts, mut out)?
         return
     }
+    if kind is .Xml {
+        render_xml_path(path, opts, mut out)?
+        return
+    }
+    if kind is .Ini {
+        render_ini_path(path, opts, mut out)?
+        return
+    }
+    if kind is .Sqlite {
+        render_sqlite_path(path, opts, mut out)?
+        return
+    }
+    if kind is .Parquet {
+        render_parquet_path(path, opts, mut out)?
+        return
+    }
+    if kind is .Arrow {
+        render_arrow_path(path, opts, mut out)?
+        return
+    }
+    if kind is .Avro {
+        render_avro_path(path, opts, mut out)?
+        return
+    }
+    if kind is .Wav {
+        render_wav_path(path, opts, mut out)?
+        return
+    }
+    if kind is .Mp3 {
+        render_mp3_path(path, opts, mut out)?
+        return
+    }
+    if kind is .Flac {
+        render_flac_path(path, opts, mut out)?
+        return
+    }
+    if kind is .Ogg || kind is .Opus {
+        render_ogg_path(path, opts, mut out)?
+        return
+    }
+    if kind is .M4a {
+        render_m4a_path(path, opts, mut out)?
+        return
+    }
+    if kind is .Mp4 {
+        render_mp4_path(path, opts, mut out)?
+        return
+    }
+    if kind is .Mov {
+        render_mov_path(path, opts, mut out)?
+        return
+    }
+    if kind is .Mkv {
+        render_mkv_path(path, opts, mut out)?
+        return
+    }
+    if kind is .Webm {
+        render_webm_path(path, opts, mut out)?
+        return
+    }
+    if kind is .Tar {
+        render_tar_path(path, opts, mut out)?
+        return
+    }
+    if kind is .Gzip {
+        render_gzip_path(path, opts, mut out)?
+        return
+    }
+    if kind is .Zstd {
+        render_zstd_path(path, opts, mut out)?
+        return
+    }
+    if kind is .SevenZ {
+        render_7z_path(path, opts, mut out)?
+        return
+    }
+    if kind is .Rar {
+        render_rar_path(path, opts, mut out)?
+        return
+    }
+    if kind is .Xz {
+        render_xz_path(path, opts, mut out)?
+        return
+    }
+    if kind is .Bz2 {
+        render_bz2_path(path, opts, mut out)?
+        return
+    }
+    if kind is .Avif || kind is .Heic {
+        render_heif_path(path, kind, opts, mut out)?
+        return
+    }
+    if kind is .Avi {
+        render_avi_path(path, opts, mut out)?
+        return
+    }
+    if kind is .Aac {
+        render_aac_path(path, opts, mut out)?
+        return
+    }
     let data = read_all(path)?
     render_bytes(path, data, kind, opts, mut out)?
 }
 
 /// Adapter entry for in-memory payloads (zip entries, tests).
-pub fn render_bytes(path: str, data: [u8], kind: Kind, opts: Options, mut out: std.bytes.Bytes) fails { Error } {
+pub fn render_bytes(path: str, data: [u8], kind: Kind, opts: Options, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { Error } {
     match kind {
         .Text => render_text_bytes(path, data, opts, mut out),
         .Markdown => render_markdown_bytes(path, data, opts, mut out)?,
@@ -25,6 +125,27 @@ pub fn render_bytes(path: str, data: [u8], kind: Kind, opts: Options, mut out: s
         .Yaml => render_yaml_bytes(path, data, opts, mut out)?,
         .Toml => render_toml_bytes(path, data, opts, mut out)?,
         .Xml => render_xml_bytes(path, data, opts, mut out)?,
+        .Ini => render_ini_bytes(path, data, opts, mut out)?,
+        .Sqlite => render_sqlite_bytes(path, data, opts, mut out)?,
+        .Parquet => render_parquet_bytes(path, data, opts, mut out)?,
+        .Arrow => render_arrow_bytes(path, data, opts, mut out)?,
+        .Avro => render_avro_bytes(path, data, opts, mut out)?,
+        .Wav => render_wav_bytes(path, data, opts, mut out)?,
+        .Mp3 => render_mp3_bytes(path, data, opts, mut out)?,
+        .Flac => render_flac_bytes(path, data, opts, mut out)?,
+        .Ogg | .Opus => render_ogg_bytes(path, data, kind, opts, mut out)?,
+        .M4a => render_m4a_bytes(path, data, opts, mut out)?,
+        .Mp4 => render_mp4_bytes(path, data, opts, mut out)?,
+        .Mov => render_mov_bytes(path, data, opts, mut out)?,
+        .Mkv => render_mkv_bytes(path, data, opts, mut out)?,
+        .Webm => render_webm_bytes(path, data, opts, mut out)?,
+        .Tar => render_tar_bytes(path, data, opts, mut out)?,
+        .Gzip => render_gzip_bytes(path, data, opts, mut out)?,
+        .Zstd => render_zstd_bytes(path, data, opts, mut out)?,
+        .SevenZ => render_7z_bytes(path, data, opts, mut out)?,
+        .Rar => render_rar_bytes(path, data, opts, mut out)?,
+        .Xz => render_xz_bytes(path, data, opts, mut out)?,
+        .Bz2 => render_bz2_bytes(path, data, opts, mut out)?,
         .Xlsx => render_xlsx_bytes(path, data, opts, mut out)?,
         .Docx => render_docx_bytes(path, data, opts, mut out)?,
         .Pdf => render_pdf_bytes(path, data, opts, mut out)?,
@@ -34,23 +155,25 @@ pub fn render_bytes(path: str, data: [u8], kind: Kind, opts: Options, mut out: s
         .Ods => render_ods_bytes(path, data, opts, mut out)?,
         .Odp => render_odp_bytes(path, data, opts, mut out)?,
         .Epub => render_epub_bytes(path, data, opts, mut out)?,
-        .Png | .Jpeg | .Gif | .Webp => render_image_bytes(path, data, kind, opts, mut out)?,
+        .Png | .Jpeg | .Gif => render_image_bytes(path, data, kind, opts, mut out)?,
+        .Webp => render_webp_bytes(path, data, opts, mut out)?,
+        .Svg => render_svg_bytes(path, data, opts, mut out)?,
+        .Bmp => render_bmp_bytes(path, data, opts, mut out)?,
+        .Tiff => render_tiff_bytes(path, data, opts, mut out)?,
+        .Ico => render_ico_bytes(path, data, opts, mut out)?,
+        .Avif | .Heic => render_heif_bytes(path, data, kind, opts, mut out)?,
+        .Font => render_font_bytes(path, data, opts, mut out)?,
+        .Elf => render_elf_bytes(path, data, opts, mut out)?,
+        .Ics => render_ics_bytes(path, data, opts, mut out)?,
+        .Eml => render_eml_bytes(path, data, opts, mut out)?,
+        .Mbox => render_mbox_bytes(path, data, opts, mut out)?,
+        .Avi => render_avi_bytes(path, data, opts, mut out)?,
+        .Aac => render_aac_bytes(path, data, opts, mut out)?,
         .Zip => render_zip_bytes(path, data, opts, mut out)?,
         .Directory => fail .Malformed { path: path.clone(), detail: "directory payload" },
-        .Binary => render_binary(path, data, opts, mut out),
+        .Binary => render_hex_bytes(path, data, opts, mut out),
         .Audio | .Video => render_planned(path, data, kind, opts, mut out),
     }
-}
-
-priv fn render_binary(path: str, data: [u8], opts: Options, mut out: std.bytes.Bytes) {
-    if !opts.plain {
-        header_line(mut out, path, .Binary, human_size(data.len()), opts.color)
-    }
-    out.push_str("binary file, ")
-    let s = ""
-    s.push_u64(data.len())
-    out.push_str(s)
-    out.push_str(" bytes; no dedicated viewer\n")
 }
 
 priv fn render_planned(path: str, data: [u8], kind: Kind, opts: Options, mut out: std.bytes.Bytes) {

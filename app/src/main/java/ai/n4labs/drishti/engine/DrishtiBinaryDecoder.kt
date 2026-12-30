@@ -12,11 +12,12 @@ object DrishtiBinaryDecoder {
     private const val DOC_FLAG_TRUNCATED = 16
     private const val DOC_FLAG_HAS_NOTES = 32
     private const val DOC_FLAG_HTML = 64
+    private const val DOC_FLAG_MEDIA = 128
 
     fun parseDetectResult(raw: String): Pair<String, String> {
         val parts = raw.split('\n')
         val kind = parts.getOrNull(0)?.trim().orEmpty().ifEmpty { "binary" }
-        val badge = parts.getOrNull(1)?.trim().orEmpty().ifEmpty { "BIN" }
+        val badge = parts.getOrNull(1)?.trim().orEmpty().ifEmpty { "HEX" }
         return kind to badge
     }
 
@@ -87,6 +88,7 @@ object DrishtiBinaryDecoder {
             isTruncated = (docFlags and DOC_FLAG_TRUNCATED) != 0,
             hasNotesCapable = (docFlags and DOC_FLAG_HAS_NOTES) != 0,
             isHtml = (docFlags and DOC_FLAG_HTML) != 0 || badge.equals("HTML", ignoreCase = true),
+            isMedia = (docFlags and DOC_FLAG_MEDIA) != 0,
             renderMicros = renderUs,
             activePart = activePart,
             imageWidth = imageW,
@@ -104,13 +106,13 @@ object DrishtiBinaryDecoder {
     }
 
     /**
-     * Responsive default wrapping: prose documents, plain text, and HTML source wrap to fit
-     * the phone screen automatically; spreadsheets and structured code keep horizontal scroll
-     * unless the user toggles Wrap on.
+     * Responsive default wrapping: prose documents, emails, calendars, config, plain text,
+     * and HTML source wrap to fit the phone screen automatically; tables, columnar datasets,
+     * hex dumps, and structured code keep horizontal scroll unless the user toggles Wrap on.
      */
     fun defaultWrapFor(doc: DocumentView): Boolean {
         return when (doc.kindLabel.lowercase()) {
-            "markdown", "docx", "odt", "rtf", "epub", "pdf", "pptx", "odp" -> true
+            "markdown", "docx", "odt", "rtf", "epub", "pdf", "pptx", "odp", "eml", "ics", "ini" -> true
             "text" -> doc.badge.equals("TXT", ignoreCase = true) || doc.isHtml
             else -> false
         }

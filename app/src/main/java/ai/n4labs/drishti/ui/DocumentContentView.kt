@@ -67,6 +67,7 @@ fun DocumentContentView(
 
     if (doc.isZip && doc.zipEntries.isNotEmpty()) {
         ZipArchiveListView(
+            kindLabel = doc.kindLabel,
             entries = doc.zipEntries,
             searchQuery = searchQuery,
             onOpenEntry = onOpenZipEntry,
@@ -95,7 +96,7 @@ fun DocumentContentView(
     val query = searchQuery.trim()
     val horizontalScroll = rememberScrollState()
     val isProseDoc = remember(doc.kindLabel) {
-        doc.kindLabel in setOf("markdown", "docx", "odt", "rtf", "epub", "pdf", "pptx", "odp")
+        doc.kindLabel in setOf("markdown", "docx", "odt", "rtf", "epub", "pdf", "pptx", "odp", "eml")
     }
     val gutterWidth = remember(doc.lines.size) {
         when {
@@ -271,6 +272,7 @@ fun DocumentContentView(
 
 @Composable
 private fun ZipArchiveListView(
+    kindLabel: String,
     entries: List<ZipEntryItem>,
     searchQuery: String,
     onOpenEntry: (String) -> Unit,
@@ -279,8 +281,11 @@ private fun ZipArchiveListView(
     val q = searchQuery.trim()
     val filtered = remember(entries, q) {
         if (q.isEmpty()) entries
-        else entries.filter { it.path.contains(q, ignoreCase = true) }
+        else entries.filter {
+            it.path.contains(q, ignoreCase = true) || it.method.contains(q, ignoreCase = true)
+        }
     }
+    val isMailbox = kindLabel.equals("mbox", ignoreCase = true)
 
     LazyColumn(
         modifier = modifier
@@ -291,21 +296,27 @@ private fun ZipArchiveListView(
     ) {
         item(key = "zip_hint") {
             Text(
-                text = "Tap any entry to inspect inside Drishti (${filtered.size} items)",
+                text = if (isMailbox) {
+                    "Tap any message to read (${filtered.size} messages)"
+                } else {
+                    "Tap any entry to inspect inside Drishti (${filtered.size} items)"
+                },
                 color = DrishtiColors.Muted,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(bottom = 4.dp)
             )
         }
-        items(filtered, key = { it.path }) { entry ->
-            val isFolderEntry = entry.path.endsWith("/")
+        itemsIndexed(filtered, key = { index, item -> "$index:${item.path}" }) { _, entry ->
+            val isFolderEntry = entry.badge == "DIR" || entry.path.endsWith("/")
+            val isLinkEntry = entry.badge == "LNK"
+            val canOpen = !isFolderEntry && !isLinkEntry
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
                     .background(DrishtiColors.Surface)
                     .border(1.dp, DrishtiColors.Border, RoundedCornerShape(8.dp))
-                    .clickable(enabled = !isFolderEntry) { onOpenEntry(entry.path) }
+                    .clickable(enabled = canOpen) { onOpenEntry(entry.path) }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -318,7 +329,7 @@ private fun ZipArchiveListView(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = entry.path,
-                        color = DrishtiColors.Text,
+                        color = if (canOpen) DrishtiColors.Text else DrishtiColors.Muted,
                         fontSize = 13.sp,
                         fontFamily = FontFamily.Monospace,
                         maxLines = 2,
@@ -328,7 +339,9 @@ private fun ZipArchiveListView(
                         text = "${entry.method} · ${entry.sizeLabel}",
                         color = DrishtiColors.Muted,
                         fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
