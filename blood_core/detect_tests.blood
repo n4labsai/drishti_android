@@ -37,8 +37,16 @@ test "rtf magic and odf epub mimetype prefixes" {
 
 test "pdf and media magic" {
     assert detect("doc", b"%PDF-1.7", false) == .Pdf
-    assert detect("song", b"ID3....", false) == .Audio
-    assert detect("clip", b"\x00\x00\x00\x18ftypisom", false) == .Video
+    assert detect("song", b"ID3....", false) == .Mp3
+    assert detect("song", b"fLaC....", false) == .Flac
+    assert detect("song", b"OggS............OpusHead", false) == .Opus
+    assert detect("song", b"OggS............vorbis", false) == .Ogg
+    assert detect("clip", b"\x00\x00\x00\x18ftypisom", false) == .Mp4
+    assert detect("song", b"\x00\x00\x00\x18ftypM4A ", false) == .M4a
+    assert detect("clip", b"\x00\x00\x00\x14ftypqt  ", false) == .Mov
+    assert detect("tone", b"RIFF\x00\x00\x00\x00WAVE", false) == .Wav
+    assert detect("clip", b"\x1a\x45\xdf\xa3....webm", false) == .Webm
+    assert detect("clip", b"\x1a\x45\xdf\xa3....matroska", false) == .Mkv
 }
 
 test "extension fallback for text families" {

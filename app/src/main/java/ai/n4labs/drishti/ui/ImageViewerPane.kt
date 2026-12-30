@@ -123,7 +123,7 @@ fun ImageViewerPane(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "${decoded.origWidth}×${decoded.origHeight}  ·  ${(scale * 100).roundToInt()}%",
+                text = "${decoded.origWidth}×${decoded.origHeight}  ·  ${(scale * 100).roundToInt()}%  ·  ${decoded.decoderLabel}",
                 color = DrishtiColors.Text,
                 fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace

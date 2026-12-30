@@ -11,6 +11,7 @@ const DOC_FLAG_ZIP: u8 = 8
 const DOC_FLAG_TRUNCATED: u8 = 16
 const DOC_FLAG_HAS_NOTES: u8 = 32
 const DOC_FLAG_HTML: u8 = 64
+const DOC_FLAG_MEDIA: u8 = 128
 
 pub struct AndroidZipEntry {
     pub path: str
@@ -19,11 +20,24 @@ pub struct AndroidZipEntry {
     pub badge: str
 }
 
+@derive(Copy)
+struct VisualDims {
+    w: u32
+    h: u32
+    channels: u8
+    has_alpha: bool
+}
+
+struct ExtractedMember {
+    target_name: str
+    bytes: Vec<u8>
+}
+
 /// Exported: write the core engine version string into `out`.
 /// Returns required byte length; writes into `out` when `out.len() >= needed`.
 @export("drishti_core_version")
 pub fn drishti_core_version(mut out: [u8]) -> i64 {
-    let ver = std.bytes.of_str("0.1.0-android")
+    let ver = std.bytes.of_str("0.2.0-android (core 0.11.2)")
     write_slice_result(ver, mut out)
 }
 
@@ -35,7 +49,7 @@ pub fn drishti_detect_bytes(name: [u8], prefix: [u8], mut out: [u8]) -> i64 {
     write_slice_result(encoded.view_of(), mut out)
 }
 
-/// Exported: inspect and render any supported file (or a member inside a zip)
+/// Exported: inspect and render any supported file (or a member inside an archive/mbox)
 /// into the compact DRSH v1 little-endian binary envelope.
 /// Returns total envelope byte size; copies into `out` if `out.len() >= total`.
 @export("drishti_inspect_document")
@@ -61,10 +75,11 @@ pub fn drishti_inspect_document(
     write_slice_result(buf.view_of(), mut out)
 }
 
-/// Exported: decode PNG/JPEG/GIF/WebP bytes (or an image inside a zip entry)
-/// to RGBA8888 pixels, optionally downscaled so max(w, h) <= max_dim.
+/// Exported: decode raster/vector/font visuals (PNG, JPEG, GIF, WebP, BMP, TIFF,
+/// ICO, SVG, TTF/OTF/WOFF — or an image inside a zip/tar archive) to RGBA8888 pixels,
+/// optionally downscaled so max(w, h) <= max_dim.
 /// Writes [dst_w, dst_h, orig_w, orig_h, channels] into `out_meta` (if len >= 5).
-/// Returns required RGBA byte count, or -1 on decode error.
+/// Returns required RGBA byte count, or -1 if native platform decoding is needed / error.
 @export("drishti_decode_image")
 pub fn drishti_decode_image(
     name: [u8],
@@ -74,35 +89,12 @@ pub fn drishti_decode_image(
     mut out_meta: [u32],
     mut out_rgba: [u8]
 ) -> i64 {
-    let ep = lossy(entry_path)
-    let target_name = if ep.is_empty() { lossy(name) } else { ep.clone() }
-    let extracted: Vec<u8> = []
-    let use_extracted = false
-    if !ep.is_empty() {
-        let member = try {
-            extract_zip_entry(lossy(name), data, ep)?
-        } catch {
-            Error.Io { .. } | Error.Malformed { .. } | Error.Missing { .. } | Error.Limit { .. } => return -1
-        }
-        extracted = member
-        use_extracted = true
-    }
-    let payload: [u8] = if use_extracted { extracted.view_of() } else { data }
-    let kind = detect(target_name, payload, false)
-    if !kind.is_image() {
+    let raster = android_decode_raster(lossy(name), data, lossy(entry_path))
+    if !raster.ok || raster.w == 0 || raster.h == 0 {
         return -1
     }
-    let caps = image.Caps.default()
-    let img = try {
-        image.decode(payload, caps)?
-    } catch {
-        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return -1
-    }
-    let orig_w = img.w.to_u64()
-    let orig_h = img.h.to_u64()
-    if orig_w == 0 || orig_h == 0 {
-        return -1
-    }
+    let orig_w = raster.w
+    let orig_h = raster.h
     let limit = max_dim.to_u64()
     let dst_w = orig_w
     let dst_h = orig_h
@@ -127,9 +119,9 @@ pub fn drishti_decode_image(
         return needed.to_i64()
     }
     if dst_w == orig_w && dst_h == orig_h {
-        let count = std.num.min(needed, img.pixels.len())
+        let count = std.num.min(needed, raster.pixels.len())
         for i in 0..count {
-            out_rgba[i] = img.pixels[i]
+            out_rgba[i] = raster.pixels[i]
         }
         return needed.to_i64()
     }
@@ -140,18 +132,19 @@ pub fn drishti_decode_image(
             let sx = std.num.min(dx * orig_w / dst_w, orig_w - 1)
             let si = (sy * orig_w + sx) * 4
             let di = (dy * dst_w + dx) * 4
-            if si + 3 < img.pixels.len() {
-                out_rgba[di] = img.pixels[si]
-                out_rgba[di + 1] = img.pixels[si + 1]
-                out_rgba[di + 2] = img.pixels[si + 2]
-                out_rgba[di + 3] = img.pixels[si + 3]
+            if si + 3 < raster.pixels.len() {
+                out_rgba[di] = raster.pixels[si]
+                out_rgba[di + 1] = raster.pixels[si + 1]
+                out_rgba[di + 2] = raster.pixels[si + 2]
+                out_rgba[di + 3] = raster.pixels[si + 3]
             }
         }
     }
     needed.to_i64()
 }
 
-/// Exported: extract raw bytes of a member inside a zip archive (e.g. for HTML WebView).
+/// Exported: extract raw bytes of a member inside a browsable archive or mbox
+/// (zip, tar, tar.gz/tgz, tar.zst/tzst, tar.xz/txz, tar.bz2/tbz2, mbox).
 /// Returns required byte length, or -1 if missing/invalid.
 @export("drishti_extract_zip_entry")
 pub fn drishti_extract_zip_entry(
@@ -160,12 +153,82 @@ pub fn drishti_extract_zip_entry(
     entry_path: [u8],
     mut out: [u8]
 ) -> i64 {
-    let member = try {
-        extract_zip_entry(lossy(name), data, lossy(entry_path))?
-    } catch {
-        Error.Io { .. } | Error.Malformed { .. } | Error.Missing { .. } | Error.Limit { .. } => return -1
+    provide { std.sys.MemFs } {
+        let extracted = try {
+            extract_archive_entry(lossy(name), data, lossy(entry_path))?
+        } catch {
+            Error.Io { .. } | Error.Malformed { .. } | Error.Missing { .. } | Error.Limit { .. } => return -1
+        }
+        write_slice_result(extracted.bytes.view_of(), mut out)
     }
-    write_slice_result(member.view_of(), mut out)
+}
+
+pub fn android_decode_raster(name: str, data: [u8], entry_path: str) -> Img12Raster {
+    provide { std.sys.MemFs } {
+        let target_name = name.clone()
+        let extracted: Vec<u8> = []
+        let use_extracted = false
+        if !entry_path.is_empty() {
+            let member = try {
+                extract_archive_entry(name, data, entry_path)?
+            } catch {
+                Error.Io { .. } | Error.Malformed { .. } | Error.Missing { .. } | Error.Limit { .. } => return img12_empty()
+            }
+            target_name = member.target_name
+            extracted = member.bytes
+            use_extracted = true
+        }
+        let payload: [u8] = if use_extracted { extracted.view_of() } else { data }
+        let kind = detect(target_name, payload, false)
+        android_decode_kind_raster(target_name, payload, kind)
+    }
+}
+
+priv fn android_decode_kind_raster(path: str, payload: [u8], kind: Kind) -> Img12Raster {
+    if kind.is_image() {
+        let caps = image.Caps.default()
+        let img = try {
+            image.decode(payload, caps)?
+        } catch {
+            image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return img12_empty()
+        }
+        if img.w == 0 || img.h == 0 {
+            return img12_empty()
+        }
+        return Img12Raster { w: img.w.to_u64(), h: img.h.to_u64(), pixels: img.pixels, ok: true }
+    }
+    if kind is .Bmp {
+        return try {
+            bmp_decode(path, payload)?
+        } catch {
+            Error.Io { .. } | Error.Malformed { .. } | Error.Missing { .. } | Error.Limit { .. } => img12_empty()
+        }
+    }
+    if kind is .Tiff {
+        return try {
+            tiff_decode_preview(path, payload)?
+        } catch {
+            Error.Io { .. } | Error.Malformed { .. } | Error.Missing { .. } | Error.Limit { .. } => img12_empty()
+        }
+    }
+    if kind is .Ico {
+        return try {
+            ico_decode_largest(path, payload)?
+        } catch {
+            Error.Io { .. } | Error.Malformed { .. } | Error.Missing { .. } | Error.Limit { .. } => img12_empty()
+        }
+    }
+    if kind is .Svg {
+        return svg_raster(path, payload)
+    }
+    if kind is .Font {
+        return try {
+            font_raster_bytes(path, payload)?
+        } catch {
+            Error.Io { .. } | Error.Malformed { .. } | Error.Missing { .. } | Error.Limit { .. } => img12_empty()
+        }
+    }
+    img12_empty()
 }
 
 pub fn android_detect_bytes(name: str, prefix: [u8]) -> std.bytes.Bytes {
@@ -203,6 +266,14 @@ priv fn looks_html_prefix(prefix: [u8]) -> bool {
 }
 
 pub fn android_badge_for_path(path: str, kind: Kind) -> str {
+    gui_badge_for_path(path, kind, false)
+}
+
+/// Shared badge lookup matching desktop `gui_model.blood` plus Android extensions.
+pub fn gui_badge_for_path(path: str, kind: Kind, is_dir: bool) -> str {
+    if is_dir {
+        return "DIR"
+    }
     let ext = extension_lower(path)
     match ext {
         "py" => "PY",
@@ -225,16 +296,83 @@ pub fn android_badge_for_path(path: str, kind: Kind) -> str {
         "yml" => "YAML",
         "toml" => "TOML",
         "xml" => "XML",
+        "ini" => "INI",
+        "cfg" => "INI",
+        "conf" => "INI",
+        "desktop" => "INI",
+        "sqlite" => "SQLI",
+        "sqlite3" => "SQLI",
+        "db" => "SQLI",
+        "parquet" => "PARQ",
+        "arrow" => "ARRW",
+        "arrows" => "ARRW",
+        "feather" => "FTHR",
+        "avro" => "AVRO",
+        "wav" => "WAV",
+        "mp3" => "MP3",
+        "flac" => "FLAC",
+        "ogg" => gui_badge(kind, is_dir),
+        "oga" => gui_badge(kind, is_dir),
+        "opus" => gui_badge(kind, is_dir),
+        "m4a" => "M4A",
+        "m4b" => "M4A",
+        "mp4" => "MP4",
+        "m4v" => "MP4",
+        "mov" => "MOV",
+        "mkv" => "MKV",
+        "mka" => "MKA",
+        "mk3d" => "MKV",
+        "webm" => "WEBM",
+        "weba" => "WEBA",
+        "tar" => "TAR",
+        "gz" => "GZ",
+        "tgz" => "GZ",
+        "taz" => "GZ",
+        "zst" => "ZST",
+        "tzst" => "ZST",
+        "7z" => "7Z",
+        "rar" => "RAR",
+        "xz" => "XZ",
+        "txz" => "XZ",
+        "bz2" => "BZ2",
+        "tbz2" => "BZ2",
+        "tbz" => "BZ2",
+        "svg" => "SVG",
+        "bmp" => "BMP",
+        "tif" => "TIFF",
+        "tiff" => "TIFF",
+        "ico" => "ICO",
+        "cur" => "ICO",
+        "webp" => "WEBP",
+        "avif" => "AVIF",
+        "heic" => "HEIC",
+        "heif" => "HEIC",
+        "ttf" => "FONT",
+        "otf" => "FONT",
+        "ttc" => "FONT",
+        "woff" => "FONT",
+        "woff2" => "FONT",
+        "elf" => "ELF",
+        "so" => "ELF",
+        "ics" => "ICS",
+        "ical" => "ICS",
+        "eml" => "EML",
+        "mbox" => "MBOX",
+        "avi" => "AVI",
+        "aac" => "AAC",
         "xsd" => "XML",
         "xsl" => "XML",
         "xslt" => "XML",
         "plist" => "XML",
         "csproj" => "XML",
-        _ => android_kind_badge(kind),
+        _ => gui_badge(kind, is_dir),
     }
 }
 
-priv fn android_kind_badge(kind: Kind) -> str {
+pub fn gui_badge(kind: Kind, is_dir: bool) -> str {
+    if is_dir {
+        return "DIR"
+    }
     match kind {
         .Text => "TXT",
         .Markdown => "MD",
@@ -249,7 +387,7 @@ priv fn android_kind_badge(kind: Kind) -> str {
         .Webp => "WEBP",
         .Directory => "DIR",
         .Zip => "ZIP",
-        .Binary => "BIN",
+        .Binary => "HEX",
         .Pdf => "PDF",
         .Pptx => "PPT",
         .Audio => "AUD",
@@ -262,6 +400,60 @@ priv fn android_kind_badge(kind: Kind) -> str {
         .Yaml => "YAML",
         .Toml => "TOML",
         .Xml => "XML",
+        .Ini => "INI",
+        .Sqlite => "SQLI",
+        .Parquet => "PARQ",
+        .Arrow => "ARRW",
+        .Avro => "AVRO",
+        .Wav => "WAV",
+        .Mp3 => "MP3",
+        .Flac => "FLAC",
+        .Ogg => "OGG",
+        .Opus => "OPUS",
+        .M4a => "M4A",
+        .Mp4 => "MP4",
+        .Mov => "MOV",
+        .Mkv => "MKV",
+        .Webm => "WEBM",
+        .Tar => "TAR",
+        .Gzip => "GZ",
+        .Zstd => "ZST",
+        .SevenZ => "7Z",
+        .Rar => "RAR",
+        .Xz => "XZ",
+        .Bz2 => "BZ2",
+        .Svg => "SVG",
+        .Bmp => "BMP",
+        .Tiff => "TIFF",
+        .Ico => "ICO",
+        .Avif => "AVIF",
+        .Heic => "HEIC",
+        .Font => "FONT",
+        .Elf => "ELF",
+        .Ics => "ICS",
+        .Eml => "EML",
+        .Mbox => "MBOX",
+        .Avi => "AVI",
+        .Aac => "AAC",
+    }
+}
+
+priv fn kind_is_android_visual(kind: Kind) -> bool {
+    kind.is_image() || kind.is_wave_image() || kind is .Font
+}
+
+priv fn kind_is_classic_raster(kind: Kind) -> bool {
+    kind is .Png || kind is .Jpeg || kind is .Gif
+}
+
+priv fn kind_is_android_media(kind: Kind) -> bool {
+    kind.is_wave_audio() || kind.is_wave_video() || kind is .Audio || kind is .Video
+}
+
+priv fn kind_is_android_table(kind: Kind) -> bool {
+    match kind {
+        .Csv | .Tsv | .Xlsx | .Ods | .Sqlite | .Parquet | .Arrow | .Avro | .Ics | .Rar | .SevenZ | .Elf => true,
+        _ => false,
     }
 }
 
@@ -274,6 +466,20 @@ pub fn android_inspect_document(
     flags: u32,
     entry_path: str
 ) -> std.bytes.Bytes {
+    provide { std.sys.MemFs } {
+        android_inspect_document_inner(name, data, part_idx, max_lines, width, flags, entry_path)
+    }
+}
+
+priv fn android_inspect_document_inner(
+    name: str,
+    data: [u8],
+    part_idx: u64,
+    max_lines: u64,
+    width: u64,
+    flags: u32,
+    entry_path: str
+) -> std.bytes.Bytes needs { std.sys.Fs } {
     let t0 = std.perf.now_ns()
     let target_name = name.clone()
     let extracted: Vec<u8> = []
@@ -281,15 +487,17 @@ pub fn android_inspect_document(
 
     if !entry_path.is_empty() {
         let member = try {
-            extract_zip_entry(name, data, entry_path)?
+            extract_archive_entry(name, data, entry_path)?
         } catch {
             e => {
+                let parent_kind = detect(name, data, false)
+                let parent_badge = android_badge_for_path(name, parent_kind)
                 let elapsed_us = (std.perf.now_ns() - t0) / 1000
-                return encode_error_envelope(.Zip, "ZIP", elapsed_us, e.message())
+                return encode_error_envelope(parent_kind, parent_badge, elapsed_us, e.message())
             }
         }
-        target_name = entry_path.clone()
-        extracted = member
+        target_name = member.target_name
+        extracted = member.bytes
         use_extracted = true
     }
 
@@ -298,17 +506,14 @@ pub fn android_inspect_document(
     let badge = android_badge_for_payload(target_name, kind, payload)
 
     let doc_flags: u8 = 0
-    if kind.is_image() {
+    if kind_is_android_visual(kind) {
         doc_flags = doc_flags | DOC_FLAG_IMAGE
     }
     if kind is .Text {
         doc_flags = doc_flags | DOC_FLAG_CODE
     }
-    if kind is .Csv || kind is .Tsv || kind is .Xlsx || kind is .Ods {
+    if kind_is_android_table(kind) {
         doc_flags = doc_flags | DOC_FLAG_TABLE
-    }
-    if kind is .Zip {
-        doc_flags = doc_flags | DOC_FLAG_ZIP
     }
     if kind is .Pptx || kind is .Odp {
         doc_flags = doc_flags | DOC_FLAG_HAS_NOTES
@@ -316,9 +521,12 @@ pub fn android_inspect_document(
     if badge == "HTML" {
         doc_flags = doc_flags | DOC_FLAG_HTML
     }
+    if kind_is_android_media(kind) {
+        doc_flags = doc_flags | DOC_FLAG_MEDIA
+    }
 
-    // Images: inspect header fast without decoding full pixels in inspect call.
-    if kind.is_image() {
+    // Classic pure raster images (PNG/JPEG/GIF): fast header inspection; opens straight to zoomable pane.
+    if kind_is_classic_raster(kind) {
         let caps = image.Caps.default()
         let header = try {
             image.inspect(payload, caps)?
@@ -380,18 +588,20 @@ pub fn android_inspect_document(
         part_idx
     }
 
-    // Collect structured zip entries for interactive archive browsing on Android.
-    let zip_entries: Vec<AndroidZipEntry> = if kind is .Zip {
-        try {
-            android_zip_entries(target_name, payload)?
-        } catch {
-            e => {
+    // Collect browsable container entries for zip, tar, tar.{gz,zst,xz,bz2}, and mbox.
+    let zip_entries: Vec<AndroidZipEntry> = try {
+        android_container_entries(target_name, payload, kind)?
+    } catch {
+        e => {
+            if kind is .Zip {
                 let elapsed_us = (std.perf.now_ns() - t0) / 1000
                 return encode_error_envelope(kind, badge, elapsed_us, e.message())
             }
+            []
         }
-    } else {
-        []
+    }
+    if !zip_entries.is_empty() || kind is .Zip {
+        doc_flags = doc_flags | DOC_FLAG_ZIP
     }
 
     let opts = android_build_options(kind, parts, active_part, max_lines, width, flags)
@@ -413,6 +623,12 @@ pub fn android_inspect_document(
         doc_flags = doc_flags | DOC_FLAG_TRUNCATED
     }
 
+    let dims = if kind_is_android_visual(kind) {
+        android_probe_visual_dims(target_name, payload, kind)
+    } else {
+        VisualDims { w: 0, h: 0, channels: 0, has_alpha: false }
+    }
+
     let elapsed_us = (std.perf.now_ns() - t0) / 1000
     encode_envelope(
         EnvelopeHeader {
@@ -420,10 +636,10 @@ pub fn android_inspect_document(
             doc_flags,
             render_us: elapsed_us,
             active_part,
-            image_w: 0,
-            image_h: 0,
-            image_channels: 0,
-            image_has_alpha: false,
+            image_w: dims.w,
+            image_h: dims.h,
+            image_channels: dims.channels,
+            image_has_alpha: dims.has_alpha,
             kind_label: kind.label(),
             badge,
             subtitle,
@@ -433,6 +649,149 @@ pub fn android_inspect_document(
         zip_entries,
         body_lines
     )
+}
+
+priv fn android_probe_visual_dims(path: str, payload: [u8], kind: Kind) -> VisualDims needs { std.sys.Fs } {
+    if kind is .Webp {
+        let info = try {
+            webp_parse(path, payload)?
+        } catch {
+            Error.Io { .. } | Error.Malformed { .. } | Error.Missing { .. } | Error.Limit { .. } => return VisualDims { w: 0, h: 0, channels: 0, has_alpha: false }
+        }
+        return VisualDims {
+            w: info.w.to_u32(),
+            h: info.h.to_u32(),
+            channels: if info.alpha { 4 } else { 3 },
+            has_alpha: info.alpha,
+        }
+    }
+    if kind is .Bmp {
+        let info = try {
+            bmp_parse(path, payload)?
+        } catch {
+            Error.Io { .. } | Error.Malformed { .. } | Error.Missing { .. } | Error.Limit { .. } => return VisualDims { w: 0, h: 0, channels: 0, has_alpha: false }
+        }
+        let has_alpha = info.bits == 32
+        return VisualDims {
+            w: info.w.to_u32(),
+            h: info.h.to_u32(),
+            channels: if has_alpha { 4 } else { 3 },
+            has_alpha,
+        }
+    }
+    if kind is .Tiff {
+        let info = try {
+            tiff_parse(path, payload)?
+        } catch {
+            Error.Io { .. } | Error.Malformed { .. } | Error.Missing { .. } | Error.Limit { .. } => return VisualDims { w: 0, h: 0, channels: 0, has_alpha: false }
+        }
+        if !info.ifds.is_empty() {
+            let first = info.ifds[0].clone()
+            let ch = if first.samples > 0 && first.samples <= 4 { first.samples.to_u8() } else { 3 }
+            return VisualDims {
+                w: first.w.to_u32(),
+                h: first.h.to_u32(),
+                channels: ch,
+                has_alpha: ch == 4,
+            }
+        }
+    }
+    if kind is .Ico {
+        let parsed = try {
+            ico_parse(path, payload)?
+        } catch {
+            Error.Io { .. } | Error.Malformed { .. } | Error.Missing { .. } | Error.Limit { .. } => return VisualDims { w: 0, h: 0, channels: 0, has_alpha: false }
+        }
+        let best_w: u64 = 0
+        let best_h: u64 = 0
+        for e in parsed.0 {
+            if e.w * e.h > best_w * best_h {
+                best_w = e.w
+                best_h = e.h
+            }
+        }
+        return VisualDims { w: best_w.to_u32(), h: best_h.to_u32(), channels: 4, has_alpha: true }
+    }
+    if kind is .Avif || kind is .Heic {
+        let info = try {
+            heif_parse(path, payload)?
+        } catch {
+            Error.Io { .. } | Error.Malformed { .. } | Error.Missing { .. } | Error.Limit { .. } => return VisualDims { w: 0, h: 0, channels: 0, has_alpha: false }
+        }
+        return VisualDims { w: info.w.to_u32(), h: info.h.to_u32(), channels: 4, has_alpha: true }
+    }
+    VisualDims { w: 0, h: 0, channels: 4, has_alpha: true }
+}
+
+priv fn extract_archive_entry(archive_name: str, data: [u8], entry_path: str) -> ExtractedMember needs { std.sys.Fs } fails { Error } {
+    let parent_kind = detect(archive_name, data, false)
+    match parent_kind {
+        .Zip => {
+            let bytes = extract_zip_entry(archive_name, data, entry_path)?
+            ExtractedMember { target_name: entry_path.clone(), bytes }
+        },
+        .Tar => {
+            let pump = arc_pump_bytes(archive_name, data, 0, ARC_PREVIEW_BYTES)
+            let bytes = extract_tar_pump_entry(mut pump, entry_path)?
+            ExtractedMember { target_name: entry_path.clone(), bytes }
+        },
+        .Gzip => {
+            let pump = arc_pump_bytes(archive_name, data, 1, ARC_PREVIEW_BYTES)
+            let bytes = extract_tar_pump_entry(mut pump, entry_path)?
+            ExtractedMember { target_name: entry_path.clone(), bytes }
+        },
+        .Zstd => {
+            let pump = arc_pump_bytes(archive_name, data, 2, ARC_PREVIEW_BYTES)
+            let bytes = extract_tar_pump_entry(mut pump, entry_path)?
+            ExtractedMember { target_name: entry_path.clone(), bytes }
+        },
+        .Xz => {
+            let decoded = xz_decode_budget(archive_name, data, ARC_PREVIEW_BYTES, 0)?
+            let pump = arc_pump_bytes(archive_name, decoded, 0, ARC_PREVIEW_BYTES)
+            let bytes = extract_tar_pump_entry(mut pump, entry_path)?
+            ExtractedMember { target_name: entry_path.clone(), bytes }
+        },
+        .Bz2 => {
+            let got = bz2_decode_cap(archive_name, data, ARC_PREVIEW_BYTES, 0)?
+            let pump = arc_pump_bytes(archive_name, got.data, 0, ARC_PREVIEW_BYTES)
+            let bytes = extract_tar_pump_entry(mut pump, entry_path)?
+            ExtractedMember { target_name: entry_path.clone(), bytes }
+        },
+        .Mbox => {
+            let idx_str = mbox_entry_index(entry_path)
+            let bytes = mbox_extract_message_bytes(archive_name, data, idx_str)?
+            let eml_name = "message_"
+            eml_name.push(idx_str)
+            eml_name.push(".eml")
+            ExtractedMember { target_name: eml_name, bytes }
+        },
+        _ => fail .Malformed { path: archive_name.clone(), detail: "container does not support member extraction" },
+    }
+}
+
+priv fn extract_tar_pump_entry(mut pump: ArcPump, entry_path: str) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
+    let found = tar_find(mut pump, entry_path, ARC_PREVIEW_BYTES)?
+    if !found.found {
+        fail .Missing { path: entry_path.clone() }
+    }
+    found.data
+}
+
+priv fn mbox_entry_index(entry_path: str) -> str {
+    let i: u64 = 0
+    while i < entry_path.len() && (entry_path.byte(i) == ' ' || entry_path.byte(i) == '#') {
+        i += 1
+    }
+    let out = ""
+    while i < entry_path.len() {
+        let b = entry_path.byte(i)
+        if b < '0' || b > '9' {
+            break
+        }
+        out.push_scalar(b.to_u32())
+        i += 1
+    }
+    out
 }
 
 priv fn extract_zip_entry(zip_name: str, data: [u8], entry_path: str) -> Vec<u8> fails { Error } {
@@ -448,6 +807,133 @@ priv fn extract_zip_entry(zip_name: str, data: [u8], entry_path: str) -> Vec<u8>
     }
 }
 
+priv fn android_container_entries(path: str, data: [u8], kind: Kind) -> Vec<AndroidZipEntry> needs { std.sys.Fs } fails { Error } {
+    match kind {
+        .Zip => android_zip_entries(path, data)?,
+        .Tar => {
+            let pump = arc_pump_bytes(path, data, 0, ARC_PREVIEW_BYTES)
+            android_tar_pump_entries(mut pump)?
+        },
+        .Gzip => {
+            let pump = arc_pump_bytes(path, data, 1, ARC_PREVIEW_BYTES)
+            let sniff = android_pump_peek(mut pump, 512)?
+            if looks_tar_bytes(sniff) || android_path_looks_tar(path) {
+                android_tar_pump_entries(mut pump)?
+            } else {
+                []
+            }
+        },
+        .Zstd => {
+            let pump = arc_pump_bytes(path, data, 2, ARC_PREVIEW_BYTES)
+            let sniff = android_pump_peek(mut pump, 512)?
+            if looks_tar_bytes(sniff) || android_path_looks_tar(path) {
+                android_tar_pump_entries(mut pump)?
+            } else {
+                []
+            }
+        },
+        .Xz => {
+            let decoded = xz_decode_budget(path, data, ARC_PREVIEW_BYTES, 2000)?
+            if looks_tar_bytes(decoded) || android_path_looks_tar(path) {
+                let pump = arc_pump_bytes(path, decoded, 0, ARC_PREVIEW_BYTES)
+                android_tar_pump_entries(mut pump)?
+            } else {
+                []
+            }
+        },
+        .Bz2 => {
+            let got = bz2_decode_cap(path, data, ARC_PREVIEW_BYTES, 2000)?
+            if looks_tar_bytes(got.data) || android_path_looks_tar(path) {
+                let pump = arc_pump_bytes(path, got.data, 0, ARC_PREVIEW_BYTES)
+                android_tar_pump_entries(mut pump)?
+            } else {
+                []
+            }
+        },
+        .Mbox => android_mbox_entries(data),
+        _ => [],
+    }
+}
+
+priv fn android_pump_peek(mut pump: ArcPump, n: u64) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
+    arc_fill(mut pump, n)?
+    let out = Vec.new()
+    let avail = if pump.pending.len() > pump.pend_at { pump.pending.len() - pump.pend_at } else { 0 }
+    let got = std.num.min(n, avail)
+    for i in 0..got {
+        out.push(pump.pending[pump.pend_at + i])
+    }
+    out
+}
+
+priv fn android_path_looks_tar(path: str) -> bool {
+    let base = std.text.ascii_lower_str(file_name(path))
+    base.ends_with(".tar.gz")
+        || base.ends_with(".tgz")
+        || base.ends_with(".taz")
+        || base.ends_with(".tar.zst")
+        || base.ends_with(".tzst")
+        || base.ends_with(".tar.xz")
+        || base.ends_with(".txz")
+        || base.ends_with(".tar.bz2")
+        || base.ends_with(".tbz2")
+        || base.ends_with(".tbz")
+}
+
+priv fn android_tar_pump_entries(mut pump: ArcPump) -> Vec<AndroidZipEntry> needs { std.sys.Fs } fails { Error } {
+    let listed = tar_list(mut pump, 2000)?
+    let out = Vec.new()
+    for e in listed.entries {
+        let is_dir = e.typeflag == '5' || e.name.ends_with("/")
+        let is_link = e.typeflag == '1' || e.typeflag == '2'
+        let badge = if is_dir {
+            "DIR"
+        } else if is_link {
+            "LNK"
+        } else {
+            let k = detect(e.name, b"", false)
+            android_badge_for_path(e.name, k)
+        }
+        let method = if is_link && !e.link.is_empty() {
+            let m = e.kind.clone()
+            m.push(" -> ")
+            m.push(e.link)
+            m
+        } else {
+            e.kind.clone()
+        }
+        out.push(AndroidZipEntry {
+            path: e.name.clone(),
+            method,
+            size_str: if is_dir { "dir" } else { human_size(e.size) },
+            badge,
+        })
+    }
+    out
+}
+
+priv fn android_mbox_entries(data: [u8]) -> Vec<AndroidZipEntry> {
+    let summary = mbox_scan_summary(data)
+    let out = Vec.new()
+    for item in summary {
+        let title = "#"
+        title.push_u64(item.0)
+        title.push(" — ")
+        if item.3.is_empty() {
+            title.push("(no subject)")
+        } else {
+            title.push(item.3)
+        }
+        out.push(AndroidZipEntry {
+            path: title,
+            method: item.2.clone(),
+            size_str: item.1.clone(),
+            badge: "EML",
+        })
+    }
+    out
+}
+
 priv fn android_zip_entries(path: str, data: [u8]) -> Vec<AndroidZipEntry> fails { Error } {
     let archive = try {
         zip.Archive.from_bytes(data)?
@@ -457,23 +943,28 @@ priv fn android_zip_entries(path: str, data: [u8]) -> Vec<AndroidZipEntry> fails
     let entries = zip.Archive.entries(archive)
     let out = Vec.new()
     for e in entries {
+        let is_dir = e.path.ends_with("/")
         let method = match e.method {
             .Stored => "stored",
             .Deflated => "deflate",
         }
-        let k = detect(e.path, b"", false)
-        let badge = android_badge_for_path(e.path, k)
+        let badge = if is_dir {
+            "DIR"
+        } else {
+            let k = detect(e.path, b"", false)
+            android_badge_for_path(e.path, k)
+        }
         out.push(AndroidZipEntry {
             path: e.path.clone(),
             method,
-            size_str: human_size(e.uncompressed_size),
+            size_str: if is_dir { "dir" } else { human_size(e.uncompressed_size) },
             badge,
         })
     }
     out
 }
 
-priv fn android_part_labels(path: str, data: [u8], kind: Kind) -> Vec<str> fails { Error } {
+priv fn android_part_labels(path: str, data: [u8], kind: Kind) -> Vec<str> needs { std.sys.Fs } fails { Error } {
     match kind {
         .Xlsx => {
             let book = open_workbook(path, data)?
@@ -488,6 +979,19 @@ priv fn android_part_labels(path: str, data: [u8], kind: Kind) -> Vec<str> fails
         .Pptx => pptx_slide_labels(path, data)?,
         .Odp => odp_slide_labels(path, data)?,
         .Epub => epub_chapter_labels(path, data)?,
+        .Sqlite => {
+            let tables = sqlite_table_labels_bytes(path, data)?
+            if tables.is_empty() {
+                []
+            } else {
+                let labels = Vec.new()
+                labels.push("All")
+                for t in tables {
+                    labels.push(t.clone())
+                }
+                labels
+            }
+        },
         _ => [],
     }
 }
@@ -501,6 +1005,7 @@ priv fn android_build_options(
     flags: u32
 ) -> Options {
     let sheet = ""
+    let table = ""
     let page: u64 = 0
     let slide: u64 = 0
     let chapter: u64 = 0
@@ -511,6 +1016,9 @@ priv fn android_build_options(
 
     if (kind is .Xlsx || kind is .Ods) && part < parts.len() {
         sheet = parts[part].clone()
+    }
+    if kind is .Sqlite && part > 0 && part < parts.len() {
+        table = parts[part].clone()
     }
     if !show_all {
         if kind is .Pdf {
@@ -525,6 +1033,9 @@ priv fn android_build_options(
     }
     let lines = if max_lines == 0 { 2000 } else { max_lines }
     let w = if width < 24 { 80 } else { width }
+    // Enable pure-Blood waveforms for WAV/FLAC; keep preview=false elsewhere so
+    // Blood renders clean metadata while Android handles native image/media previews.
+    let preview = kind is .Wav || kind is .Flac
     Options {
         lines,
         all: show_all,
@@ -533,13 +1044,17 @@ priv fn android_build_options(
         sheet,
         entry: "",
         plain,
-        preview: false,
+        preview,
         page,
         pages: "",
         slide,
         notes: show_notes,
         chapter,
         depth,
+        stream: false,
+        table,
+        batch: 0,
+        nest: 0,
     }
 }
 
@@ -559,7 +1074,7 @@ priv fn android_extract_subtitle(
                 if !tail.is_empty() {
                     let s = ""
                     s.push(tail)
-                    if !tail.ends_with(" B") && !tail.ends_with(" KiB") && !tail.ends_with(" MiB") {
+                    if !tail.ends_with(" B") && !tail.ends_with(" KiB") && !tail.ends_with(" MiB") && !tail.ends_with(" GiB") {
                         s.push(" · ")
                         s.push(human_size(size_bytes))
                     }
@@ -569,7 +1084,10 @@ priv fn android_extract_subtitle(
         }
     }
     let out = ""
-    if kind is .Zip {
+    if kind is .Mbox && zip_count > 0 {
+        out.push_u64(zip_count)
+        out.push(" messages · ")
+    } else if zip_count > 0 || kind is .Zip {
         out.push_u64(zip_count)
         out.push(" entries · ")
     } else if part_count > 0 {

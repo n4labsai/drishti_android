@@ -49,6 +49,7 @@ data class DocumentView(
     val isTruncated: Boolean,
     val hasNotesCapable: Boolean,
     val isHtml: Boolean = false,
+    val isMedia: Boolean = false,
     val renderMicros: Long,
     val activePart: Int,
     val imageWidth: Int,
@@ -69,7 +70,17 @@ data class DecodedImage(
     val width: Int,
     val height: Int,
     val origWidth: Int,
-    val origHeight: Int
+    val origHeight: Int,
+    val decoderLabel: String = "Blood"
+)
+
+data class MediaPreview(
+    val playbackUri: Uri? = null,
+    val playbackFilePath: String? = null,
+    val isVideo: Boolean = false,
+    val durationMs: Long = 0L,
+    val coverArt: Bitmap? = null,
+    val storyboard: List<Bitmap> = emptyList()
 )
 
 data class SidebarEntry(

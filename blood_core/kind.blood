@@ -1,7 +1,7 @@
 namespace drishti
 
-/// Detected file family. Implemented kinds have viewers; audio and video stay
-/// in the enum so later adapters can plug in without rewriting detection.
+/// Detected file family. Implemented kinds have viewers; leftover audio and
+/// video stay in the enum so later adapters can plug in without rewriting detection.
 @derive(Copy, Eq, Show)
 pub enum Kind {
     Text
@@ -30,6 +30,41 @@ pub enum Kind {
     Yaml
     Toml
     Xml
+    Ini
+    Sqlite
+    Parquet
+    Arrow
+    Avro
+    Wav
+    Mp3
+    Flac
+    Ogg
+    Opus
+    M4a
+    Mp4
+    Mov
+    Mkv
+    Webm
+    Tar
+    Gzip
+    Zstd
+    SevenZ
+    Rar
+    Xz
+    Bz2
+    Svg
+    Bmp
+    Tiff
+    Ico
+    Avif
+    Heic
+    Font
+    Elf
+    Ics
+    Eml
+    Mbox
+    Avi
+    Aac
 }
 
 pub fn Kind.label(k: Kind) -> str {
@@ -60,6 +95,48 @@ pub fn Kind.label(k: Kind) -> str {
         .Yaml => "yaml",
         .Toml => "toml",
         .Xml => "xml",
+        .Ini => "ini",
+        .Sqlite => "sqlite",
+        .Parquet => "parquet",
+        .Arrow => "arrow",
+        .Avro => "avro",
+        .Wav => "wav",
+        .Mp3 => "mp3",
+        .Flac => "flac",
+        .Ogg => "ogg",
+        .Opus => "opus",
+        .M4a => "m4a",
+        .Mp4 => "mp4",
+        .Mov => "mov",
+        .Mkv => "mkv",
+        .Webm => "webm",
+        .Tar => "tar",
+        .Gzip => "gzip",
+        .Zstd => "zstd",
+        .SevenZ => "7z",
+        .Rar => "rar",
+        .Xz => "xz",
+        .Bz2 => "bz2",
+        .Svg => "svg",
+        .Bmp => "bmp",
+        .Tiff => "tiff",
+        .Ico => "ico",
+        .Avif => "avif",
+        .Heic => "heic",
+        .Font => "font",
+        .Elf => "elf",
+        .Ics => "ics",
+        .Eml => "eml",
+        .Mbox => "mbox",
+        .Avi => "avi",
+        .Aac => "aac",
+    }
+}
+
+pub fn Kind.is_archive(k: Kind) -> bool {
+    match k {
+        .Zip | .Tar | .Gzip | .Zstd | .SevenZ | .Rar | .Xz | .Bz2 => true,
+        _ => false,
     }
 }
 
@@ -70,6 +147,34 @@ pub fn Kind.is_v1(k: Kind) -> bool {
     }
 }
 
+pub fn Kind.is_wave_audio(k: Kind) -> bool {
+    match k {
+        .Wav | .Mp3 | .Flac | .Ogg | .Opus | .M4a | .Aac => true,
+        _ => false,
+    }
+}
+
+pub fn Kind.is_bmff(k: Kind) -> bool {
+    match k {
+        .M4a | .Mp4 | .Mov => true,
+        _ => false,
+    }
+}
+
+pub fn Kind.is_ebml(k: Kind) -> bool {
+    match k {
+        .Mkv | .Webm => true,
+        _ => false,
+    }
+}
+
+pub fn Kind.is_wave_video(k: Kind) -> bool {
+    match k {
+        .Mp4 | .Mov | .Mkv | .Webm | .Avi => true,
+        _ => false,
+    }
+}
+
 pub fn Kind.is_image(k: Kind) -> bool {
     match k {
         .Png | .Jpeg | .Gif | .Webp => true,
@@ -77,9 +182,16 @@ pub fn Kind.is_image(k: Kind) -> bool {
     }
 }
 
+pub fn Kind.is_wave_image(k: Kind) -> bool {
+    match k {
+        .Svg | .Bmp | .Tiff | .Ico | .Avif | .Heic => true,
+        _ => false,
+    }
+}
+
 pub fn Kind.is_textish(k: Kind) -> bool {
     match k {
-        .Text | .Markdown | .Csv | .Tsv | .Json | .Yaml | .Toml | .Xml => true,
+        .Text | .Markdown | .Csv | .Tsv | .Json | .Yaml | .Toml | .Xml | .Ini => true,
         _ => false,
     }
 }

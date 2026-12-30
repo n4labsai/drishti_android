@@ -10,6 +10,7 @@ import ai.n4labs.drishti.engine.DrishtiBinaryDecoder
 import ai.n4labs.drishti.engine.DrishtiNative
 import ai.n4labs.drishti.engine.DrishtiRepository
 import ai.n4labs.drishti.engine.FileSource
+import ai.n4labs.drishti.engine.MediaPreview
 import ai.n4labs.drishti.engine.RecentItem
 import ai.n4labs.drishti.engine.SidebarEntry
 import kotlinx.coroutines.Job
@@ -23,14 +24,18 @@ enum class DrawerTab { FOLDER, SAMPLES, RECENTS }
 
 enum class HtmlViewMode { PAGE, SOURCE, SPLIT }
 
+enum class VisualViewMode { PREVIEW, DETAILS }
+
 data class DrishtiUiState(
-    val engineVersion: String = "0.1.0-android",
+    val engineVersion: String = "0.2.0-android",
     val isLoading: Boolean = false,
     val activeSource: FileSource? = null,
     val activeDocument: DocumentView? = null,
     val activeImage: DecodedImage? = null,
+    val activeMedia: MediaPreview? = null,
     val activeHtmlContent: String? = null,
     val htmlViewMode: HtmlViewMode = HtmlViewMode.PAGE,
+    val visualViewMode: VisualViewMode = VisualViewMode.PREVIEW,
     val activeZipEntry: String? = null,
     val canNavigateBackDoc: Boolean = false,
     val showAll: Boolean = false,
@@ -59,7 +64,7 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
     private val _uiState = MutableStateFlow(DrishtiUiState())
     val uiState: StateFlow<DrishtiUiState> = _uiState.asStateFlow()
 
-    // Cached bytes of the currently open file for instant (<1 ms) sheet/page/slide/zip/width re-renders.
+    // Cached bytes of the currently open file for instant (<1 ms) sheet/page/slide/table/zip/width re-renders.
     private var cachedSource: FileSource? = null
     private var cachedBytes: ByteArray? = null
     private val docHistory = ArrayDeque<FileSource>()
@@ -80,7 +85,6 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
                     rssBytes = rss
                 )
             }
-            // Open sample_guide.md or sample.xlsx by default if no external intent has already loaded a file.
             if (_uiState.value.activeSource == null) {
                 val initial = samples.firstOrNull { it.name == "sample.xlsx" } ?: samples.firstOrNull()
                 initial?.source?.let { openSource(it, recordHistory = false) }
@@ -108,6 +112,10 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
 
     fun setHtmlViewMode(mode: HtmlViewMode) {
         _uiState.update { it.copy(htmlViewMode = mode) }
+    }
+
+    fun setVisualViewMode(mode: VisualViewMode) {
+        _uiState.update { it.copy(visualViewMode = mode) }
     }
 
     fun openUri(uri: Uri) {
@@ -205,10 +213,12 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
                     isLoading = true,
                     activeSource = source,
                     activeZipEntry = null,
+                    activeMedia = null,
                     canNavigateBackDoc = docHistory.isNotEmpty(),
                     showAll = false,
                     wrapOverride = null,
                     htmlViewMode = HtmlViewMode.PAGE,
+                    visualViewMode = VisualViewMode.PREVIEW,
                     xmlDepth = 0,
                     statusBanner = null
                 )
@@ -230,7 +240,9 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
                         activeSource = loaded.source,
                         activeDocument = loaded.view,
                         activeImage = loaded.image,
+                        activeMedia = loaded.mediaPreview,
                         activeHtmlContent = loaded.htmlContent,
+                        visualViewMode = if (loaded.image != null) VisualViewMode.PREVIEW else VisualViewMode.DETAILS,
                         canNavigateBackDoc = docHistory.isNotEmpty(),
                         rssBytes = loaded.rssBytes,
                         recents = updatedRecents
@@ -263,16 +275,26 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update {
             it.copy(
                 activeZipEntry = entryPath,
+                activeMedia = null,
                 showAll = false,
                 wrapOverride = null,
-                htmlViewMode = HtmlViewMode.PAGE
+                htmlViewMode = HtmlViewMode.PAGE,
+                visualViewMode = VisualViewMode.PREVIEW
             )
         }
         rerenderCached(partIndex = 0, entryPath = entryPath, showAll = false)
     }
 
     fun exitZipEntry() {
-        _uiState.update { it.copy(activeZipEntry = null, showAll = false, wrapOverride = null) }
+        _uiState.update {
+            it.copy(
+                activeZipEntry = null,
+                activeMedia = null,
+                showAll = false,
+                wrapOverride = null,
+                visualViewMode = VisualViewMode.PREVIEW
+            )
+        }
         rerenderCached(partIndex = 0, entryPath = "", showAll = false)
     }
 
@@ -348,7 +370,9 @@ class DrishtiViewModel(application: Application) : AndroidViewModel(application)
                         isLoading = false,
                         activeDocument = loaded.view,
                         activeImage = loaded.image,
+                        activeMedia = loaded.mediaPreview,
                         activeHtmlContent = loaded.htmlContent,
+                        visualViewMode = if (loaded.image != null) it.visualViewMode else VisualViewMode.DETAILS,
                         rssBytes = loaded.rssBytes
                     )
                 }

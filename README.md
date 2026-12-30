@@ -4,13 +4,25 @@
 
 **Status and handoff:** see [STATUS.md](STATUS.md).
 
-Drishti Android embeds the full Wave 1–4 Blood universal file-viewer engine (`libdrishti_core.so`, compiled with Blood `0.0.25` for `aarch64-unknown-linux-android28` / `arm64-v8a`) behind a thin C JNI bridge (`libdrishti_jni.so`) and a studio-dark Kotlin + Jetpack Compose UI.
+Drishti Android embeds the full **Wave 1–13** Blood universal file-viewer engine (`libdrishti_core.so`, rebased on `drishti_viewer` v0.11.2 and compiled with Blood `0.0.25` for `aarch64-unknown-linux-android28` / `arm64-v8a`) behind a thin C JNI bridge (`libdrishti_jni.so`) and a studio-dark Kotlin + Jetpack Compose UI.
 
 ## Sideload APK (Android 9+ / arm64-v8a)
 
-- **Download:** [`drishti-v0.1.1-arm64.apk`](https://github.com/n4labsai/drishti_android/raw/v0.1.1/dist/drishti-v0.1.1-arm64.apk) (4.3 MB, R8-minified, v2-signed)
-- **SHA-256:** `e0dc83fc70b39c76612d8b2c242f1d131d79ca4f186f31337e0e31c33d2c3226`
-- Install directly on an Android 9+ (`arm64-v8a`) device (upgrades cleanly over v0.1.0) or via `adb install -r dist/drishti-v0.1.1-arm64.apk`.
+- **Download:** [`drishti-v0.2.0-arm64.apk`](https://github.com/n4labsai/drishti_android/raw/v0.2.0/dist/drishti-v0.2.0-arm64.apk) (5.7 MB, R8-minified, v2-signed)
+- **SHA-256:** `486bba88027c8d1fa0acfae2b0d2fd3a5b28b093b2fabf5632779d56605554b1`
+- Install directly on an Android 9+ (`arm64-v8a`) device (upgrades cleanly over v0.1.0 / v0.1.1) or via `adb install -r dist/drishti-v0.2.0-arm64.apk`.
+
+## What's New in v0.2.0 (Wave 5–13 Rebase)
+
+- **Rebased `blood_core/` onto `drishti_viewer` v0.11.2 (Waves 1–13, 60+ formats):**
+  - **Wave 5 (Config & Databases):** INI (`.ini`/`.cfg`/`.conf`/`.editorconfig`), SQLite 3 (`.sqlite`/`.sqlite3`/`.db`) with interactive `All | table1 | table2…` pill tabs.
+  - **Wave 6 (Columnar & Serialization):** Apache Parquet, Apache Arrow IPC / Feather, Apache Avro.
+  - **Waves 7–9 (Audio & Video):** WAV, MP3, FLAC, OGG/Vorbis, Opus, M4A, AAC, MP4, MOV, MKV, WebM, AVI — pure-Blood metadata, track tables, and WAV/FLAC waveforms paired with a native Android **`MediaPlayerPane`** (play/pause/seek, embedded audio cover art, and hardware-accelerated video storyboard thumbnails via `MediaMetadataRetriever` — zero `ffmpeg` required).
+  - **Waves 10–11 (Archives & Compression):** TAR, GZIP (`.tar.gz`/`.tgz`), Zstandard (`.tar.zst`/`.tzst`), XZ (`.tar.xz`/`.txz`), Bzip2 (`.tar.bz2`/`.tbz2`), 7-Zip, RAR — interactive entry browsing & member inspection for ZIP, TAR, and compressed tarballs.
+  - **Wave 12 (Expanded Images & Vector):** BMP, TIFF (including BigTIFF, PackBits, Deflate, and fixed TIFF 6.0 LZW), ICO/CUR, SVG (sandboxed pure-Blood rasterizer — `<script>` never executed), WebP, AVIF, and HEIC with a **`Preview | Details`** pill toggle and native Android `ImageDecoder` (API 28+) fallback for AVIF/HEIC/animated WebP.
+  - **Wave 13 (Fonts, Binaries, Mail, Calendar):** TrueType/OpenType/WOFF/TTC fonts (**`Specimen | Metadata`** toggle with pure-Blood glyph rasterization), ELF binaries, hex dump (`HEX`), iCalendar (`.ics`), RFC 5322 email (`.eml`), and interactive **MBOX** mailbox browsing (tap any message to read as `.eml`, press Back to return).
+- **Compile-time sandboxed FFI:** Android Blood entry points run under Blood's in-memory `std.sys.MemFs` effect handler (zero host filesystem or subprocess access), with zero `INTERNET` permission in `AndroidManifest.xml`.
+- **53 built-in sample files** bundled in the drawer covering Waves 1–13 (`280 KiB` total).
 
 ## Architecture
 
@@ -19,9 +31,11 @@ Android Intent (ACTION_VIEW / ACTION_SEND) or SAF Picker (File / Folder)
                            │
                            ▼
         Jetpack Compose UI (Studio-Dark Material 3)
-        ├─ Collapsible Sidebar Drawer (SAF Folder Tree / Built-in Samples / Recents)
-        ├─ Top Toolbar + Scrollable Sheet/Page/Slide/Chapter Pill Bar + Search
-        ├─ Styled Document/Table/Code/ZIP Viewer & Pinch-Zoom Image Viewer
+        ├─ Collapsible Sidebar Drawer (SAF Folder Tree / 53 Samples / Recents)
+        ├─ Top Toolbar + Part/Table/HTML/Preview-Details Pills + Search
+        ├─ Styled Document/Table/Code/Archive/MBOX Viewer
+        ├─ Pinch-Zoom Image/SVG/Font Viewer (+ Android ImageDecoder fallback)
+        ├─ Native Audio/Video Player + Cover Art / Storyboard (MediaPlayer + MediaMetadataRetriever)
         └─ Live Telemetry HUD (Blood parse+render ms · Process RSS)
                            │
                 DRSH v1 Little-Endian Binary Envelope / RGBA8888
@@ -31,24 +45,16 @@ Android Intent (ACTION_VIEW / ACTION_SEND) or SAF Picker (File / Folder)
         └─ blood_thread_enter/leave + trap checking + /proc/self/statm RSS
                            │
                            ▼
-        Blood Native Engine (blood_core/ -> libdrishti_core.so, arm64-v8a)
-        ├─ Detection (magic bytes, ISO BMFF brand sniff, ODF/EPUB mimetype, ext)
-        ├─ Wave 1: Text & syntax highlight, Markdown, CSV/TSV, JSON, XLSX, PNG/JPEG/GIF/WebP, ZIP
-        ├─ Wave 2: PDF (FlateDecode + /ToUnicode CMaps), DOCX, PPTX
-        ├─ Wave 3: RTF, ODT, ODS, ODP, EPUB
-        └─ Wave 4: YAML, TOML, XML (--depth, soft parse-error fallback)
+        Blood Native Engine (blood_core/ -> libdrishti_core.so, arm64-v8a, MemFs sandbox)
+        ├─ Detection (magic bytes, ISO BMFF brand sniff, EBML/Ogg/ZIP/TAR sniff, ext)
+        ├─ Waves 1–4: Text/Code, MD, CSV/TSV, JSON, XLSX, PNG/JPEG/GIF/WebP, ZIP,
+        │             PDF, DOCX, PPTX, RTF, ODT/ODS/ODP, EPUB, YAML, TOML, XML
+        ├─ Waves 5–6: INI, SQLite, Parquet, Arrow/Feather, Avro
+        ├─ Waves 7–9: WAV, MP3, FLAC, OGG/Opus, M4A, AAC, MP4, MOV, MKV/WebM, AVI
+        ├─ Waves 10–11: TAR, GZIP, Zstd, 7z, RAR, XZ, Bzip2
+        └─ Waves 12–13: SVG, BMP, TIFF (LZW/Deflate/PackBits), ICO, AVIF, HEIC,
+                        TTF/OTF/TTC/WOFF, ELF, Hex, ICS, EML, MBOX
 ```
-
-## Parser & Engine Improvements Included
-
-Compared to upstream `drishti_viewer` v0.1.0, `blood_core/` includes fixes and regression tests for:
-- **Stack-overflow guards** in XML (`128` levels), TOML (`64` levels), and YAML flow collections (`64` levels) — all degrade softly instead of crashing with `SIGSEGV`.
-- **TOML Unicode escapes** (`\uXXXX` and `\UXXXXXXXX`) decoded to UTF-8 scalars.
-- **RTF escaped braces** (`\{` / `\}`) inside skipped destinations no longer corrupt group depth or leak text.
-- **ISO BMFF `ftyp` brand sniffing** distinguishes `.m4a`/`.m4b` audio and `.avif`/`.heic` images from video.
-- **JSON** supports UTF-8 BOM, line budgets, and ANSI syntax highlighting without double-formatting.
-- **Table cell sanitization** keeps multiline CSV/XLSX cells aligned.
-- **Corrupt multi-part files** (PDF/XLSX/ODS/PPTX/ODP/EPUB) return structured error envelopes cleanly displayed in the UI.
 
 ## Building from Source
 
@@ -56,7 +62,7 @@ Compared to upstream `drishti_viewer` v0.1.0, `blood_core/` includes fixes and r
 - Blood `0.0.25` (`export PATH="$HOME/.blood/bin:$PATH"`)
 - Android SDK (API 35), Android NDK `28.2.13676358`, CMake `3.22.1`, JDK 17+, Gradle `8.8`
 
-### 1. Test & cross-compile the Blood core (`arm64-v8a`)
+### 1. Test, lint & cross-compile the Blood core (`arm64-v8a`)
 
 ```sh
 cd blood_core
@@ -71,10 +77,12 @@ This generates:
 - `app/src/main/jniLibs/arm64-v8a/libdrishti_core.so`
 - `app/src/main/cpp/drishti_core.h`
 
-### 2. Run JVM tests & build the Android Debug APK
+### 2. Run JVM unit tests & build Android APKs
 
 ```sh
-gradle testDebugUnitTest assembleDebug
+./gradlew testDebugUnitTest assembleDebug assembleRelease
 ```
 
-Output APK: `app/build/outputs/apk/debug/app-debug.apk` (`arm64-v8a`, Android 9+ / API 28+).
+Output APKs:
+- Debug: `app/build/outputs/apk/debug/app-debug.apk`
+- Signed release: `app/build/outputs/apk/release/app-release.apk` (`arm64-v8a`, Android 9+ / API 28+).
