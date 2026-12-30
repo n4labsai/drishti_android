@@ -2,6 +2,8 @@
 
 **See any file, instantly — now on Android, powered by [Blood](https://github.com/anomalyco/blood).**
 
+**Status and handoff:** see [STATUS.md](STATUS.md).
+
 Drishti Android embeds the full Wave 1–4 Blood universal file-viewer engine (`libdrishti_core.so`, compiled with Blood `0.0.25` for `aarch64-unknown-linux-android28` / `arm64-v8a`) behind a thin C JNI bridge (`libdrishti_jni.so`) and a studio-dark Kotlin + Jetpack Compose UI.
 
 ## Sideload APK (Android 9+ / arm64-v8a)
